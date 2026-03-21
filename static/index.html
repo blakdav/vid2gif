@@ -590,6 +590,7 @@ let conversionHistory = [];
 
 const fileInput = document.getElementById('fileInput');
 fileInput.addEventListener('change', e => { if (e.target.files[0]) setFile(e.target.files[0]); });
+fileInput.addEventListener('input', e => { if (e.target.files && e.target.files[0]) setFile(e.target.files[0]); });
 
 function setFile(file) {
   selectedFile = file;
