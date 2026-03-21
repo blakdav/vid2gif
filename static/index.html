@@ -585,6 +585,7 @@ let resultFilename = null;
 let currentResultMeta = null;
 let currentBlobUrl = null;
 let currentFileName = null;
+let hasConverted = false;  
 let conversionHistory = [];
 
 const fileInput = document.getElementById('fileInput');
@@ -779,6 +780,11 @@ function updateEstimate() {
     bitsPerPixelPerFrame = LOW_CONST + (HIGH_CONST - LOW_CONST) * complexityFactor;
   }
 
+  const measured = window.measuredConstants && window.measuredConstants[key];
+  const timestampsMatch = measured &&
+    Math.abs(trimStart - (window.lastConvertedStart ?? trimStart)) < 0.5 &&
+    Math.abs(trimEnd - (window.lastConvertedEnd ?? trimEnd)) < 0.5;
+
   const height = Math.round(width * 9 / 16);
   const estimatedBytes = (width * height * fps * effectiveDuration * bitsPerPixelPerFrame) / 8;
   const estimatedMB = estimatedBytes / (1024 * 1024);
@@ -797,24 +803,35 @@ function updateEstimate() {
   if (estimatedMB <= 10) {
     sizeValue.classList.add('green');
     sizeBar.classList.add('green');
-    sizeNote.textContent = estimateSource === 'measured'
-      ? '✓ Under 10 MB — calibrated from your previous conversion (most accurate at similar timestamps)'
-      : '✓ Under 10 MB — good to go';
+    if (timestampsMatch) {
+      sizeNote.textContent = '✓ Under 10 MB — calibrated from previous conversion (most accurate at similar timestamps)';
+    } else if (hasConverted) {
+      sizeNote.textContent = '✓ Under 10 MB — uncalibrated. Convert at these timestamps for a more accurate estimate';
+    } else {
+      sizeNote.textContent = '✓ Under 10 MB — good to go';
+    }
   } else if (estimatedMB <= 25) {
     sizeValue.classList.add('yellow');
     sizeBar.classList.add('yellow');
-    sizeNote.textContent = estimateSource === 'measured'
-      ? '⚠ Getting large — calibrated from your previous conversion (most accurate at similar timestamps)'
-      : '⚠ Getting large — consider lower FPS or width';
+    if (timestampsMatch) {
+      sizeNote.textContent = '⚠ Getting large — calibrated from previous conversion (most accurate at similar timestamps)';
+    } else if (hasConverted) {
+      sizeNote.textContent = '⚠ Getting large — uncalibrated. Convert at these timestamps for a more accurate estimate';
+    } else {
+      sizeNote.textContent = '⚠ Getting large — consider lower FPS or width';
+    }
   } else {
     sizeValue.classList.add('red');
     sizeBar.classList.add('red');
-    sizeNote.textContent = estimateSource === 'measured'
-      ? '✗ Very large — calibrated from your previous conversion (most accurate at similar timestamps)'
-      : '✗ Very large — reduce FPS, width, or clip length';
+    if (timestampsMatch) {
+      sizeNote.textContent = '✗ Very large — calibrated from previous conversion (most accurate at similar timestamps)';
+    } else if (hasConverted) {
+      sizeNote.textContent = '✗ Very large — uncalibrated. Convert at these timestamps for a more accurate estimate';
+    } else {
+      sizeNote.textContent = '✗ Very large — reduce FPS, width, or clip length';
+    }
   }
 }
-
 async function convert() {
   if (!selectedFile) return;
 
@@ -877,6 +894,7 @@ async function convert() {
     };
 
     showResult(sizeMB, blobUrl);
+    hasConverted = true;
     calcAndStoreMeasured(sizeMB);
     btn.disabled = false;
     btn.textContent = 'Convert to GIF →';
@@ -899,7 +917,9 @@ function calcAndStoreMeasured(actualMB) {
   const measuredConst = (actualBytes * 8) / (width * height * fps * duration);
   const key = selectedFile.name + '_' + selectedFile.size;
   if (!window.measuredConstants) window.measuredConstants = {};
-  window.measuredConstants[key] = { const: measuredConst, fps, width, duration }; 
+  window.measuredConstants[key] = { const: measuredConst, fps, width, duration };
+  window.lastConvertedStart = trimStart;
+  window.lastConvertedEnd = trimEnd;
   updateEstimate();
 }
 
