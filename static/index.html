@@ -798,19 +798,19 @@ function updateEstimate() {
     sizeValue.classList.add('green');
     sizeBar.classList.add('green');
     sizeNote.textContent = estimateSource === 'measured'
-      ? '✓ Under 10 MB — calibrated from your previous conversion'
+      ? '✓ Under 10 MB — calibrated from your previous conversion (most accurate at similar timestamps)'
       : '✓ Under 10 MB — good to go';
   } else if (estimatedMB <= 25) {
     sizeValue.classList.add('yellow');
     sizeBar.classList.add('yellow');
     sizeNote.textContent = estimateSource === 'measured'
-      ? '⚠ Getting large — calibrated from your previous conversion'
+      ? '⚠ Getting large — calibrated from your previous conversion (most accurate at similar timestamps)'
       : '⚠ Getting large — consider lower FPS or width';
   } else {
     sizeValue.classList.add('red');
     sizeBar.classList.add('red');
     sizeNote.textContent = estimateSource === 'measured'
-      ? '✗ Very large — calibrated from your previous conversion'
+      ? '✗ Very large — calibrated from your previous conversion (most accurate at similar timestamps)'
       : '✗ Very large — reduce FPS, width, or clip length';
   }
 }
@@ -899,7 +899,8 @@ function calcAndStoreMeasured(actualMB) {
   const measuredConst = (actualBytes * 8) / (width * height * fps * duration);
   const key = selectedFile.name + '_' + selectedFile.size;
   if (!window.measuredConstants) window.measuredConstants = {};
-  window.measuredConstants[key] = { const: measuredConst, fps, width, duration };
+  window.measuredConstants[key] = { const: measuredConst, fps, width, duration }; 
+  updateEstimate();
 }
 
 let progressInterval = null;
