@@ -805,7 +805,7 @@ function updateEstimate() {
     sizeBar.classList.add('green');
     if (timestampsMatch) {
       sizeNote.textContent = '✓ Under 10 MB — calibrated from previous conversion (most accurate at similar timestamps)';
-    } else if (hasConverted) {
+    } else if (hasConverted || selectedFile) {
       sizeNote.textContent = '✓ Under 10 MB — uncalibrated. Convert at these timestamps for a more accurate estimate';
     } else {
       sizeNote.textContent = '✓ Under 10 MB — good to go';
@@ -815,7 +815,7 @@ function updateEstimate() {
     sizeBar.classList.add('yellow');
     if (timestampsMatch) {
       sizeNote.textContent = '⚠ Getting large — calibrated from previous conversion (most accurate at similar timestamps)';
-    } else if (hasConverted) {
+    } else if (hasConverted || selectedFile) {
       sizeNote.textContent = '⚠ Getting large — uncalibrated. Convert at these timestamps for a more accurate estimate';
     } else {
       sizeNote.textContent = '⚠ Getting large — consider lower FPS or width';
@@ -825,7 +825,7 @@ function updateEstimate() {
     sizeBar.classList.add('red');
     if (timestampsMatch) {
       sizeNote.textContent = '✗ Very large — calibrated from previous conversion (most accurate at similar timestamps)';
-    } else if (hasConverted) {
+    } else if (hasConverted || selectedFile) {
       sizeNote.textContent = '✗ Very large — uncalibrated. Convert at these timestamps for a more accurate estimate';
     } else {
       sizeNote.textContent = '✗ Very large — reduce FPS, width, or clip length';
