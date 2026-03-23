@@ -36,7 +36,7 @@ def convert():
     duration = request.form.get('duration', '')
     output_format = request.form.get('format', 'gif').lower()
 
-    if output_format not in ('gif', 'webp'):
+    if output_format not in ('gif', 'webm'):
         output_format = 'gif'
 
     try:
@@ -63,7 +63,6 @@ def convert():
             time_args += ['-t', str(duration)]
 
         if output_format == 'gif':
-            # 2-pass palette GIF
             vf_palette = f"fps={fps},scale={width}:-1:flags=lanczos,palettegen=stats_mode=diff"
             palette_cmd = ['ffmpeg', '-y'] + time_args + [
                 '-i', input_path,
@@ -82,18 +81,15 @@ def convert():
                 output_path
             ]
         else:
-            # Animated WebP
-            vf_webp = f"fps={fps},scale={width}:-1:flags=lanczos"
+            vf_webm = f"fps={fps},scale={width}:-1:flags=lanczos"
             encode_cmd = ['ffmpeg', '-y'] + time_args + [
                 '-i', input_path,
-                '-vf', vf_webp,
-                '-vcodec', 'libwebp',
-                '-lossless', '0',
-                '-compression_level', '6',
-                '-q:v', '80',
-                '-loop', '0',
-                '-preset', 'picture',
-                '-an',
+                '-vf', vf_webm,
+                '-c:v', 'libvpx-vp9',
+                '-crf', '30',
+                '-b:v', '0',
+                '-c:a', 'libopus',
+                '-b:a', '128k',
                 output_path
             ]
 
@@ -106,7 +102,7 @@ def convert():
 
         size_mb = round(len(file_data) / (1024 * 1024), 2)
         output_filename = f"{base_name}.{output_format}"
-        mimetype = 'image/gif' if output_format == 'gif' else 'image/webp'
+        mimetype = 'image/gif' if output_format == 'gif' else 'video/webm'
 
         response = make_response(send_file(
             io.BytesIO(file_data),
