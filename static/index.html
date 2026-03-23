@@ -125,6 +125,30 @@
     text-align: right;
   }
 
+  /* Format selector */
+  .format-selector {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .format-btn {
+    flex: 1;
+    padding: 8px;
+    background: var(--bg);
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: 'Space Mono', monospace;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-align: center;
+  }
+
+  .format-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .format-btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+
   /* Trim slider */
   #trimSection {
     display: none;
@@ -249,6 +273,12 @@
     gap: 12px;
   }
 
+  .estimator-label-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
   .estimator-label {
     font-family: 'Space Mono', monospace;
     font-size: 0.7rem;
@@ -256,6 +286,81 @@
     text-transform: uppercase;
     color: var(--text-dim);
     white-space: nowrap;
+  }
+
+  .info-btn {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1px solid var(--text-dim);
+    background: transparent;
+    color: var(--text-dim);
+    font-family: 'Space Mono', monospace;
+    font-size: 0.6rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s;
+    padding: 0;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .info-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  .size-limits-panel {
+    display: none;
+    margin-top: 12px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+
+  .size-limits-panel.open { display: block; }
+
+  .size-limits-title {
+    font-family: 'Space Mono', monospace;
+    font-size: 0.68rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    margin-bottom: 10px;
+  }
+
+  .size-limit-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .size-limit-row:last-child { border-bottom: none; }
+
+  .size-limit-name {
+    font-family: 'Space Mono', monospace;
+    font-size: 0.75rem;
+    color: var(--text);
+  }
+
+  .size-limit-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .size-limit-value {
+    font-family: 'Space Mono', monospace;
+    font-size: 0.75rem;
+    color: var(--accent);
+  }
+
+  .size-limit-note {
+    font-family: 'Space Mono', monospace;
+    font-size: 0.65rem;
+    color: var(--text-dim);
   }
 
   .size-display { display: flex; align-items: center; gap: 10px; }
@@ -510,6 +615,14 @@
       </div>
     </div>
 
+    <div class="param-group full">
+      <label>Output format</label>
+      <div class="format-selector">
+        <button class="format-btn active" id="btnGif" onclick="setFormat('gif')">GIF</button>
+        <button class="format-btn" id="btnWebp" onclick="setFormat('webp')">WebP</button>
+      </div>
+    </div>
+
   </div>
 
   <div id="trimSection">
@@ -538,12 +651,34 @@
 
   <div id="sizeEstimator">
     <div class="estimator-row">
-      <span class="estimator-label">Est. output size</span>
+      <div class="estimator-label-row">
+        <span class="estimator-label">Est. output size</span>
+        <button class="info-btn" onclick="toggleSizeLimits()">i</button>
+      </div>
       <div class="size-display">
         <div class="size-bar-wrap">
           <div class="size-bar" id="sizeBar"></div>
         </div>
         <div class="size-value" id="sizeValue">—</div>
+      </div>
+    </div>
+    <div class="size-limits-panel" id="sizeLimitsPanel">
+      <div class="size-limits-title">Platform size limits</div>
+      <div class="size-limit-row">
+        <span class="size-limit-name">GitHub</span>
+        <div class="size-limit-right"><span class="size-limit-value">10 MB</span></div>
+      </div>
+      <div class="size-limit-row">
+        <span class="size-limit-name">Discord</span>
+        <div class="size-limit-right"><span class="size-limit-value">10 MB</span></div>
+      </div>
+      <div class="size-limit-row">
+        <span class="size-limit-name">iMessage</span>
+        <div class="size-limit-right"><span class="size-limit-value">10 MB</span><span class="size-limit-note">embedded — GIF limit unknown</span></div>
+      </div>
+      <div class="size-limit-row">
+        <span class="size-limit-name">Imgur</span>
+        <div class="size-limit-right"><span class="size-limit-value">200 MB</span></div>
       </div>
     </div>
     <div class="size-note" id="sizeNote">Target: under 10 MB for easy sharing</div>
@@ -565,10 +700,10 @@
 <div class="card" id="resultCard">
   <h2>04 — Result</h2>
   <div class="result-preview">
-    <img id="gifPreview" src="" alt="GIF preview">
+    <img id="gifPreview" src="" alt="Preview">
   </div>
   <div class="result-meta" id="resultMeta"></div>
-  <button id="downloadBtn" onclick="downloadGif()">↓ Download GIF</button>
+  <button id="downloadBtn" onclick="downloadResult()">↓ Download</button>
   <div class="history-list" id="historyList" style="display:none">
     <div class="history-label">Previous conversions</div>
     <div id="historyItems"></div>
@@ -585,12 +720,19 @@ let resultFilename = null;
 let currentResultMeta = null;
 let currentBlobUrl = null;
 let currentFileName = null;
-let hasConverted = false;  
+let hasConverted = false;
+let selectedFormat = 'gif';
 let conversionHistory = [];
 
 const fileInput = document.getElementById('fileInput');
-fileInput.addEventListener('change', e => { if (e.target.files[0]) setFile(e.target.files[0]); });
+fileInput.addEventListener('change', e => { if (e.target.files && e.target.files[0]) setFile(e.target.files[0]); });
 fileInput.addEventListener('input', e => { if (e.target.files && e.target.files[0]) setFile(e.target.files[0]); });
+
+function setFormat(fmt) {
+  selectedFormat = fmt;
+  document.getElementById('btnGif').classList.toggle('active', fmt === 'gif');
+  document.getElementById('btnWebp').classList.toggle('active', fmt === 'webp');
+}
 
 function setFile(file) {
   selectedFile = file;
@@ -606,7 +748,7 @@ function setFile(file) {
 
   const btn = document.getElementById('convertBtn');
   btn.disabled = false;
-  btn.textContent = 'Convert to GIF →';
+  btn.textContent = 'Convert →';
 
   const url = URL.createObjectURL(file);
   const vid = document.createElement('video');
@@ -747,6 +889,10 @@ function onParamChange(type, val) {
   updateEstimate();
 }
 
+function toggleSizeLimits() {
+  document.getElementById('sizeLimitsPanel').classList.toggle('open');
+}
+
 function updateEstimate() {
   if (!selectedFile) return;
 
@@ -761,12 +907,10 @@ function updateEstimate() {
   }
 
   let bitsPerPixelPerFrame;
-  let estimateSource = 'formula';
 
   const key = selectedFile.name + '_' + selectedFile.size;
   if (window.measuredConstants && window.measuredConstants[key]) {
     bitsPerPixelPerFrame = window.measuredConstants[key].const;
-    estimateSource = 'measured';
   } else {
     const LOW_BPS = 500_000;
     const HIGH_BPS = 8_000_000;
@@ -833,6 +977,7 @@ function updateEstimate() {
     }
   }
 }
+
 async function convert() {
   if (!selectedFile) return;
 
@@ -851,6 +996,7 @@ async function convert() {
   formData.append('fps', document.getElementById('fpsRange').value);
   formData.append('width', document.getElementById('widthRange').value);
   formData.append('start_time', trimStart.toFixed(2));
+  formData.append('format', selectedFormat);
   if (videoDuration) {
     formData.append('duration', (trimEnd - trimStart).toFixed(2));
   }
@@ -863,12 +1009,13 @@ async function convert() {
       stopProgress();
       showError(data.error || 'Conversion failed');
       btn.disabled = false;
-      btn.textContent = 'Convert to GIF →';
+      btn.textContent = 'Convert →';
       return;
     }
 
     const sizeMB = parseFloat(resp.headers.get('X-File-Size-MB') || '0');
-    const fileName = resp.headers.get('X-File-Name') || 'output.gif';
+    const fileName = resp.headers.get('X-File-Name') || 'output.' + selectedFormat;
+    const fmt = resp.headers.get('X-Format') || selectedFormat;
     const blob = await resp.blob();
     const blobUrl = URL.createObjectURL(blob);
 
@@ -891,20 +1038,21 @@ async function convert() {
     currentResultMeta = {
       sizeMB,
       fps: document.getElementById('fpsRange').value,
-      width: document.getElementById('widthRange').value
+      width: document.getElementById('widthRange').value,
+      format: fmt
     };
 
-    showResult(sizeMB, blobUrl);
+    showResult(sizeMB, blobUrl, fmt);
     hasConverted = true;
     calcAndStoreMeasured(sizeMB);
     btn.disabled = false;
-    btn.textContent = 'Convert to GIF →';
+    btn.textContent = 'Convert →';
 
   } catch (err) {
     stopProgress();
     showError('Request failed: ' + err.message);
     btn.disabled = false;
-    btn.textContent = 'Convert to GIF →';
+    btn.textContent = 'Convert →';
   }
 }
 
@@ -933,7 +1081,7 @@ function animateProgress() {
   document.getElementById('progressLabel').textContent = 'Uploading...';
   progressInterval = setInterval(() => {
     if (progressVal < 30) { progressVal += 2; document.getElementById('progressLabel').textContent = 'Uploading...'; }
-    else if (progressVal < 85) { progressVal += 0.4; document.getElementById('progressLabel').textContent = 'Generating palette & converting...'; }
+    else if (progressVal < 85) { progressVal += 0.4; document.getElementById('progressLabel').textContent = 'Converting...'; }
     else if (progressVal < 95) { progressVal += 0.1; document.getElementById('progressLabel').textContent = 'Almost done...'; }
     document.getElementById('progressBar').style.width = progressVal + '%';
   }, 80);
@@ -945,7 +1093,7 @@ function stopProgress() {
   setTimeout(() => { document.getElementById('progressWrap').style.display = 'none'; }, 400);
 }
 
-function showResult(sizeMB, blobUrl) {
+function showResult(sizeMB, blobUrl, fmt) {
   const resultCard = document.getElementById('resultCard');
   resultCard.style.display = 'block';
   document.getElementById('gifPreview').src = blobUrl;
@@ -953,6 +1101,7 @@ function showResult(sizeMB, blobUrl) {
     <div class="meta-chip">actual size <span>${sizeMB} MB</span></div>
     <div class="meta-chip">fps <span>${currentResultMeta.fps}</span></div>
     <div class="meta-chip">width <span>${currentResultMeta.width}px</span></div>
+    <div class="meta-chip">format <span>${fmt.toUpperCase()}</span></div>
   `;
   resultCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -963,17 +1112,17 @@ function renderHistory() {
   document.getElementById('historyItems').innerHTML = conversionHistory.map(item => `
     <div class="history-item">
       <div class="hi-name">${item.filename}</div>
-      <div class="hi-meta">${item.fps} fps · ${item.width}px · ${item.sizeMB} MB</div>
+      <div class="hi-meta">${item.fps} fps · ${item.width}px · ${item.sizeMB} MB · ${(item.format || 'gif').toUpperCase()}</div>
       <a class="hi-dl" href="${item.blobUrl}" download="${item.filename}">↓</a>
     </div>
   `).join('');
 }
 
-function downloadGif() {
+function downloadResult() {
   if (!currentBlobUrl) return;
   const a = document.createElement('a');
   a.href = currentBlobUrl;
-  a.download = currentFileName || 'output.gif';
+  a.download = currentFileName || 'output.' + selectedFormat;
   a.click();
 }
 
