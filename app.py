@@ -34,6 +34,10 @@ def convert():
     width = request.form.get('width', '480')
     start_time = request.form.get('start_time', '0')
     duration = request.form.get('duration', '')
+    output_format = request.form.get('format', 'gif').lower()
+
+    if output_format not in ('gif', 'webp'):
+        output_format = 'gif'
 
     try:
         fps = max(1, min(30, int(fps)))
@@ -49,7 +53,7 @@ def convert():
     base_name = os.path.splitext(original_name)[0]
     input_path = os.path.join(UPLOAD_FOLDER, f"{uid}_{original_name}")
     palette_path = os.path.join(UPLOAD_FOLDER, f"{uid}_palette.png")
-    output_path = os.path.join(UPLOAD_FOLDER, f"{uid}_output.gif")
+    output_path = os.path.join(UPLOAD_FOLDER, f"{uid}_output.{output_format}")
 
     file.save(input_path)
 
@@ -58,42 +62,62 @@ def convert():
         if duration:
             time_args += ['-t', str(duration)]
 
-        vf_palette = f"fps={fps},scale={width}:-1:flags=lanczos,palettegen=stats_mode=diff"
-        palette_cmd = ['ffmpeg', '-y'] + time_args + [
-            '-i', input_path,
-            '-vf', vf_palette,
-            palette_path
-        ]
-        result = subprocess.run(palette_cmd, capture_output=True, text=True, timeout=300)
-        if result.returncode != 0:
-            return jsonify({'error': f'Palette generation failed: {result.stderr[-500:]}'}), 500
+        if output_format == 'gif':
+            # 2-pass palette GIF
+            vf_palette = f"fps={fps},scale={width}:-1:flags=lanczos,palettegen=stats_mode=diff"
+            palette_cmd = ['ffmpeg', '-y'] + time_args + [
+                '-i', input_path,
+                '-vf', vf_palette,
+                palette_path
+            ]
+            result = subprocess.run(palette_cmd, capture_output=True, text=True, timeout=300)
+            if result.returncode != 0:
+                return jsonify({'error': f'Palette generation failed: {result.stderr[-500:]}'}), 500
 
-        vf_gif = f"fps={fps},scale={width}:-1:flags=lanczos [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
-        gif_cmd = ['ffmpeg', '-y'] + time_args + [
-            '-i', input_path,
-            '-i', palette_path,
-            '-lavfi', vf_gif,
-            output_path
-        ]
-        result = subprocess.run(gif_cmd, capture_output=True, text=True, timeout=300)
+            vf_gif = f"fps={fps},scale={width}:-1:flags=lanczos [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
+            encode_cmd = ['ffmpeg', '-y'] + time_args + [
+                '-i', input_path,
+                '-i', palette_path,
+                '-lavfi', vf_gif,
+                output_path
+            ]
+        else:
+            # Animated WebP
+            vf_webp = f"fps={fps},scale={width}:-1:flags=lanczos"
+            encode_cmd = ['ffmpeg', '-y'] + time_args + [
+                '-i', input_path,
+                '-vf', vf_webp,
+                '-vcodec', 'libwebp',
+                '-lossless', '0',
+                '-compression_level', '6',
+                '-q:v', '80',
+                '-loop', '0',
+                '-preset', 'picture',
+                '-an',
+                output_path
+            ]
+
+        result = subprocess.run(encode_cmd, capture_output=True, text=True, timeout=300)
         if result.returncode != 0:
-            return jsonify({'error': f'GIF conversion failed: {result.stderr[-500:]}'}), 500
+            return jsonify({'error': f'Conversion failed: {result.stderr[-500:]}'}), 500
 
         with open(output_path, 'rb') as f:
-            gif_data = f.read()
+            file_data = f.read()
 
-        size_mb = round(len(gif_data) / (1024 * 1024), 2)
-        output_filename = f"{base_name}.gif"
+        size_mb = round(len(file_data) / (1024 * 1024), 2)
+        output_filename = f"{base_name}.{output_format}"
+        mimetype = 'image/gif' if output_format == 'gif' else 'image/webp'
 
         response = make_response(send_file(
-            io.BytesIO(gif_data),
-            mimetype='image/gif',
+            io.BytesIO(file_data),
+            mimetype=mimetype,
             as_attachment=False,
             download_name=output_filename
         ))
         response.headers['X-File-Size-MB'] = str(size_mb)
         response.headers['X-File-Name'] = output_filename
-        response.headers['Access-Control-Expose-Headers'] = 'X-File-Size-MB, X-File-Name'
+        response.headers['X-Format'] = output_format
+        response.headers['Access-Control-Expose-Headers'] = 'X-File-Size-MB, X-File-Name, X-Format'
         return response
 
     except subprocess.TimeoutExpired:
