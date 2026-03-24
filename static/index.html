@@ -270,12 +270,6 @@
     gap: 12px;
   }
 
-  .estimator-label-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
   .estimator-label {
     font-family: 'Space Mono', monospace;
     font-size: 0.7rem;
@@ -283,81 +277,6 @@
     text-transform: uppercase;
     color: var(--text-dim);
     white-space: nowrap;
-  }
-
-  .info-btn {
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    border: 1px solid var(--text-dim);
-    background: transparent;
-    color: var(--text-dim);
-    font-family: 'Space Mono', monospace;
-    font-size: 0.6rem;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 0.2s;
-    padding: 0;
-    line-height: 1;
-    flex-shrink: 0;
-  }
-
-  .info-btn:hover { border-color: var(--accent); color: var(--accent); }
-
-  .size-limits-panel {
-    display: none;
-    margin-top: 12px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 12px 14px;
-  }
-
-  .size-limits-panel.open { display: block; }
-
-  .size-limits-title {
-    font-family: 'Space Mono', monospace;
-    font-size: 0.68rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--text-dim);
-    margin-bottom: 10px;
-  }
-
-  .size-limit-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 5px 0;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .size-limit-row:last-child { border-bottom: none; }
-
-  .size-limit-name {
-    font-family: 'Space Mono', monospace;
-    font-size: 0.75rem;
-    color: var(--text);
-  }
-
-  .size-limit-right {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .size-limit-value {
-    font-family: 'Space Mono', monospace;
-    font-size: 0.75rem;
-    color: var(--accent);
-  }
-
-  .size-limit-note {
-    font-family: 'Space Mono', monospace;
-    font-size: 0.65rem;
-    color: var(--text-dim);
   }
 
   .size-display { display: flex; align-items: center; gap: 10px; }
@@ -399,6 +318,67 @@
     font-size: 0.68rem;
     color: var(--text-dim);
     margin-top: 8px;
+  }
+
+  .platform-limits-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-dim);
+    font-family: 'Space Mono', monospace;
+    font-size: 0.68rem;
+    letter-spacing: 0.05em;
+    padding: 6px 10px;
+    cursor: pointer;
+    transition: all 0.2s;
+    width: 100%;
+    text-align: left;
+  }
+
+  .platform-limits-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .platform-limits-btn.open { border-color: var(--accent); color: var(--accent); }
+
+  .size-limits-panel {
+    display: none;
+    margin-top: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+  }
+
+  .size-limits-panel.open { display: block; }
+
+  .size-limit-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .size-limit-row:last-child { border-bottom: none; }
+
+  .size-limit-name {
+    font-family: 'Space Mono', monospace;
+    font-size: 0.75rem;
+    color: var(--text);
+  }
+
+  .size-limit-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .size-limit-value {
+    font-family: 'Space Mono', monospace;
+    font-size: 0.75rem;
+    color: var(--accent);
   }
 
   #convertBtn {
@@ -651,10 +631,7 @@
 
   <div id="sizeEstimator">
     <div class="estimator-row">
-      <div class="estimator-label-row">
-        <span class="estimator-label">Est. output size</span>
-        <button class="info-btn" onclick="toggleSizeLimits()">i</button>
-      </div>
+      <span class="estimator-label">Est. output size</span>
       <div class="size-display">
         <div class="size-bar-wrap">
           <div class="size-bar" id="sizeBar"></div>
@@ -662,8 +639,11 @@
         <div class="size-value" id="sizeValue">—</div>
       </div>
     </div>
+    <div class="size-note" id="sizeNote">Target: under 10 MB for easy sharing</div>
+    <button class="platform-limits-btn" id="platformLimitsBtn" onclick="toggleSizeLimits()">
+      <span id="platformLimitsArrow">▶</span> Platform file size limits
+    </button>
     <div class="size-limits-panel" id="sizeLimitsPanel">
-      <div class="size-limits-title">Platform size limits</div>
       <div class="size-limit-row">
         <span class="size-limit-name">GitHub</span>
         <div class="size-limit-right"><span class="size-limit-value">10 MB</span></div>
@@ -681,7 +661,6 @@
         <div class="size-limit-right"><span class="size-limit-value">200 MB</span></div>
       </div>
     </div>
-    <div class="size-note" id="sizeNote">Target: under 10 MB for easy sharing</div>
   </div>
 </div>
 
@@ -701,7 +680,7 @@
   <h2>04 — Result</h2>
   <div class="result-preview" id="resultPreview">
     <img id="gifPreview" src="" alt="Preview" style="display:none;">
-    <video id="videoPreview" controls loop autoplay style="display:none; max-width:100%; max-height:300px; margin:0 auto; display:none;"></video>
+    <video id="videoPreview" controls loop autoplay style="display:none; max-width:100%; max-height:300px; margin:0 auto;"></video>
   </div>
   <div class="result-meta" id="resultMeta"></div>
   <button id="downloadBtn" onclick="downloadResult()">↓ Download</button>
@@ -733,6 +712,7 @@ function setFormat(fmt) {
   selectedFormat = fmt;
   document.getElementById('btnGif').classList.toggle('active', fmt === 'gif');
   document.getElementById('btnWebm').classList.toggle('active', fmt === 'webm');
+  updateEstimate();
 }
 
 function setFile(file) {
@@ -891,7 +871,12 @@ function onParamChange(type, val) {
 }
 
 function toggleSizeLimits() {
-  document.getElementById('sizeLimitsPanel').classList.toggle('open');
+  const panel = document.getElementById('sizeLimitsPanel');
+  const btn = document.getElementById('platformLimitsBtn');
+  const arrow = document.getElementById('platformLimitsArrow');
+  const isOpen = panel.classList.toggle('open');
+  btn.classList.toggle('open', isOpen);
+  arrow.textContent = isOpen ? '▼' : '▶';
 }
 
 function updateEstimate() {
@@ -912,6 +897,7 @@ function updateEstimate() {
   const key = selectedFile.name + '_' + selectedFile.size;
   if (window.measuredConstants && window.measuredConstants[key]) {
     bitsPerPixelPerFrame = window.measuredConstants[key].const;
+    if (selectedFormat === 'webm') bitsPerPixelPerFrame *= 0.15;
   } else {
     const LOW_BPS = 500_000;
     const HIGH_BPS = 8_000_000;
@@ -924,6 +910,7 @@ function updateEstimate() {
       ));
     }
     bitsPerPixelPerFrame = LOW_CONST + (HIGH_CONST - LOW_CONST) * complexityFactor;
+    if (selectedFormat === 'webm') bitsPerPixelPerFrame *= 0.15;
   }
 
   const measured = window.measuredConstants && window.measuredConstants[key];
