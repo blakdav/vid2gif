@@ -1054,7 +1054,7 @@ function calcAndStoreMeasured(actualMB) {
   const measuredConst = (actualBytes * 8) / (width * height * fps * duration);
   const key = selectedFile.name + '_' + selectedFile.size;
   if (!window.measuredConstants) window.measuredConstants = {};
-  window.measuredConstants[key] = { const: measuredConst, fps, width, duration };
+  window.measuredConstants[key] = { const: measuredConst, fps, width, duration, format: currentResultMeta.format };
   window.lastConvertedStart = trimStart;
   window.lastConvertedEnd = trimEnd;
   updateEstimate();
