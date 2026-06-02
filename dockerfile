@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py .
 COPY static/ static/
 
-RUN mkdir -p /app/uploads /app/output
+RUN mkdir -p /app/uploads && chmod 777 /app/uploads
 
 EXPOSE 5000
 
