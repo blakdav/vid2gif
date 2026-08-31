@@ -1,0 +1,7 @@
+services:
+  vid2gif:
+    image: ghcr.io/blakdav/vid2gif:latest
+    container_name: vid2gif
+    ports:
+      - "5757:5000"
+    restart: unless-stopped
