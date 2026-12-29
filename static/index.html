@@ -87,10 +87,18 @@
   }
   #fileInput { display: none; }
 
-  #fitBtn {
-    width: 100%;
-    margin-top: 14px;
-    padding: 12px;
+  .fit-label {
+    margin-top: 16px;
+    font-family: 'Space Mono', monospace;
+    font-size: 0.7rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+  }
+  .fit-options { display: flex; gap: 8px; margin-top: 8px; }
+  .fit-options button {
+    flex: 1;
+    padding: 12px 4px;
     background: transparent;
     color: var(--accent);
     border: 1px solid var(--accent);
@@ -101,8 +109,8 @@
     cursor: pointer;
     transition: all 0.2s;
   }
-  #fitBtn:hover:not(:disabled) { background: var(--accent-dim); }
-  #fitBtn:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
+  .fit-options button:hover:not(:disabled) { background: var(--accent-dim); }
+  .fit-options button:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
 
   .params-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .param-group { display: flex; flex-direction: column; gap: 6px; }
@@ -613,7 +621,7 @@
     <div class="param-group full">
       <label>FPS — Frames per second</label>
       <div class="input-row">
-        <input type="range" id="fpsRange" min="1" max="30" value="10" oninput="onParamChange('fps', this.value)">
+        <input type="range" id="fpsRange" min="1" max="50" value="10" oninput="onParamChange('fps', this.value)">
         <div class="value-badge" id="fpsVal">10 fps</div>
       </div>
     </div>
@@ -671,8 +679,9 @@
       </div>
     </div>
     <div class="size-note" id="sizeNote"></div>
-    <button id="fitBtn" onclick="fitToLimit()">Fit to 10 MB</button>
-    <div class="size-note">Finds the widest version that fits, at your FPS and trim</div>
+    <div class="fit-label" id="fitLabel">Fit to 10 MB at</div>
+    <div class="fit-options" id="fitOptions" role="group" aria-labelledby="fitLabel"></div>
+    <div class="size-note" id="fitNote"></div>
     <button class="platform-limits-btn" id="platformLimitsBtn" onclick="toggleSizeLimits()">
       <span id="platformLimitsArrow">▶</span> Platform file size limits
     </button>
@@ -727,6 +736,8 @@
 const MB = 1e6;
 const SIZE_LIMIT = 10 * MB;
 const EXTENSIONS = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', 'm4v'];
+// GIF can't play faster than 50 fps at the right speed (see MAX_FPS in app.py).
+const FIT_FPS = { gif: [10, 20, 30, 50], webm: [10, 20, 30, 60] };
 const SETTLE_MS = 500;   // wait this long after the last change before measuring
 const POLL_MS = 400;
 
@@ -734,6 +745,7 @@ const $ = id => document.getElementById(id);
 
 let selectedFile = null;
 let videoDuration = null;
+let sourceFps = 0;         // 0 until the server has told us
 let trimStart = 0;
 let trimEnd = 0;
 let activeDrag = null;
@@ -791,6 +803,7 @@ function setFile(file) {
   forgetUpload();
   selectedFile = file;
   videoDuration = null;
+  sourceFps = 0;
   trimStart = 0;
   trimEnd = 0;
   job = null;
@@ -846,6 +859,11 @@ function uploadFile() {
     try { reply = JSON.parse(xhr.responseText); } catch {}
     if (xhr.status !== 200) return uploadFailed(reply.error || `Upload failed (${xhr.status})`);
     uploadId = reply.id;
+    sourceFps = reply.fps;
+    // A fit picked during the upload may turn out to be faster than the video.
+    if (wanted === 'fit' && !hasEnoughFrames(+$('fpsRange').value)) {
+      setFps(FIT_FPS[selectedFormat].filter(hasEnoughFrames).pop());
+    }
     if (!videoDuration && reply.duration) setDuration(reply.duration);
     startJob();
   };
@@ -947,8 +965,16 @@ function convert() {
   want('convert');
 }
 
-function fitToLimit() {
-  if (selectedFile && !wanted) want('fit');
+function fitToLimit(fps) {
+  if (!selectedFile || wanted) return;
+  setFps(fps);
+  want('fit');
+}
+
+// Going past the video's own frame rate only repeats frames. The slack is for
+// rates like 29.97, and phone videos that average a bit under their setting.
+function hasEnoughFrames(fps) {
+  return !sourceFps || fps === FIT_FPS[selectedFormat][0] || fps * 0.9 <= sourceFps;
 }
 
 function want(what) {
@@ -1016,7 +1042,27 @@ function setFormat(fmt) {
   selectedFormat = fmt;
   $('btnGif').classList.toggle('active', fmt === 'gif');
   $('btnWebm').classList.toggle('active', fmt === 'webm');
+  buildFitOptions();
+  const fastest = Math.max(...FIT_FPS[fmt]);
+  $('fpsRange').max = fastest;
+  setFps(Math.min($('fpsRange').value, fastest));
   settingsChanged();
+}
+
+// Built once per format, not on every render: replacing a button while it's
+// being pressed would lose the click.
+function buildFitOptions() {
+  $('fitOptions').replaceChildren(...FIT_FPS[selectedFormat].map(fps => {
+    const button = document.createElement('button');
+    button.textContent = fps + ' fps';
+    button.onclick = () => fitToLimit(fps);
+    return button;
+  }));
+}
+
+function setFps(fps) {
+  $('fpsRange').value = fps;
+  $('fpsVal').textContent = fps + ' fps';
 }
 
 function setWidth(width) {
@@ -1191,7 +1237,13 @@ function renderButtons() {
     : wanted ? 'Cancel'
     : ready ? `Get ${selectedFormat === 'gif' ? 'GIF' : 'WebM'} (${formatSize(job.bytes)}) →`
     : 'Convert →';
-  $('fitBtn').disabled = !selectedFile || !!wanted;
+  const options = FIT_FPS[selectedFormat];
+  document.querySelectorAll('#fitOptions button').forEach((button, i) => {
+    button.disabled = !selectedFile || !!wanted || !hasEnoughFrames(options[i]);
+  });
+  $('fitNote').textContent = options.every(hasEnoughFrames)
+    ? 'Finds the widest version that fits. More fps is smoother but narrower'
+    : `Finds the widest version that fits. Your video is ${Math.round(sourceFps)} fps, so faster options are off`;
 
   $('progressWrap').style.display = wanted ? 'flex' : 'none';
   if (!wanted) return;
@@ -1265,6 +1317,9 @@ function showError(msg) {
   $('errorBox').style.display = 'block';
   $('errorBox').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
+
+buildFitOptions();
+render();
 </script>
 </body>
 </html>

@@ -5,10 +5,10 @@ A self-hosted web app for converting video clips to GIFs. Built with Flask and F
 ## Features
 
 - Drag and drop a video, or browse for one (mp4, mov, avi, mkv, webm, wmv, flv, m4v)
-- Adjustable FPS (1–30) and output width (120–960px)
+- Adjustable FPS (1–50 for GIF, 1–60 for WebM) and output width (120–960px)
 - Visual trim slider with dual handles to set start and end points. Supports manual timestamp input in h:mm:ss format for precise control on long videos
 - **Real output sizes, not guesses.** The video uploads once, as soon as you pick it. The app converts short samples to show a size range, then converts the clip in the background to show the exact size. By then the file is ready, so getting it is instant
-- **Fit to 10 MB.** Finds the largest width that fits under the limit at your chosen FPS and trim
+- **Fit to 10 MB** at 10, 20, 30 or 50 fps (60 for WebM). Finds the largest width that fits under the limit at that frame rate. Rates above the video's own are turned off. GIF stops at 50 because players slow down anything faster
 - High quality GIF output using FFmpeg 2-pass palette generation, or WebM with sound
 - Inline preview with one-click download
 - Sequential conversions without page refresh, with a history of previous conversions in the session
@@ -16,7 +16,7 @@ A self-hosted web app for converting video clips to GIFs. Built with Flask and F
 
 ## Usage
 
-Point your browser at the app, drop in a video, adjust your parameters and trim your clip. The size updates after each change. Then hit Convert, or hit Fit to 10 MB to have the width chosen for you.
+Point your browser at the app, drop in a video, adjust your parameters and trim your clip. The size updates after each change. Then hit Convert, or pick a frame rate under Fit to 10 MB to have the width chosen for you.
 
 Clips over 60 seconds, or with an estimated size over about 60 MB, only get a size range until you hit Convert.
 

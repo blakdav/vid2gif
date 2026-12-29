@@ -27,6 +27,9 @@ UPLOAD_FOLDER = os.environ.get('UPLOAD_FOLDER', '/app/uploads')
 ALLOWED_EXTENSIONS = {'mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', 'm4v'}
 
 MIN_WIDTH, MAX_WIDTH = 120, 960
+# GIF times frames in 1/100 s. Players slow down anything under 2/100, so 50 is
+# the fastest that plays at the right speed.
+MAX_FPS = {'gif': 50, 'webm': 60}
 UPLOAD_TTL = 60 * 60          # delete an upload this long after its last use
 FFMPEG_TIMEOUT = 300          # seconds, per FFmpeg run
 KEEP_RESULTS = 6              # finished conversions kept per upload
@@ -153,7 +156,10 @@ def probe(path):
     if round(abs(float(rotation))) % 180 == 90:
         width, height = height, width
     duration = float(data['format'].get('duration') or video.get('duration') or 0)
-    return {'width': width, 'height': height, 'duration': duration,
+    # The average, because r_frame_rate can be nonsense for variable frame rates.
+    frames, _, per = video.get('avg_frame_rate', '0/0').partition('/')
+    fps = round(int(frames) / int(per), 2) if int(per or 0) else 0
+    return {'width': width, 'height': height, 'duration': duration, 'fps': fps,
             'audio': any(s.get('codec_type') == 'audio' for s in streams)}
 
 
@@ -447,12 +453,14 @@ def read_settings(form, info):
     if not math.isfinite(start) or not math.isfinite(duration) or start < 0 or duration <= 0:
         raise ValueError('bad trim')
     output_format = str(form.get('format', 'gif')).lower()
+    if output_format not in MAX_FPS:
+        output_format = 'gif'
     return {
-        'fps': max(1, min(30, int(form.get('fps', 10)))),
+        'fps': max(1, min(MAX_FPS[output_format], int(form.get('fps', 10)))),
         'width': max(16, min(1920, int(form.get('width', 480)))),
         'start': round(start, 2),
         'duration': round(max(duration, 0.05), 2),
-        'format': output_format if output_format in ('gif', 'webm') else 'gif',
+        'format': output_format,
     }
 
 
