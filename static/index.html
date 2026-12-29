@@ -79,7 +79,30 @@
 
   #browseBtn:hover { border-color: var(--accent); color: var(--accent); }
   #browseBtn.has-file { border-style: solid; border-color: var(--accent); color: var(--accent); }
+  #browseBtn.dropping { border-style: solid; border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+  #browseBtn .for-touch { display: none; }
+  @media (hover: none) {
+    #browseBtn .for-touch { display: inline; }
+    #browseBtn .for-mouse { display: none; }
+  }
   #fileInput { display: none; }
+
+  #fitBtn {
+    width: 100%;
+    margin-top: 14px;
+    padding: 12px;
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    font-family: 'Space Mono', monospace;
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  #fitBtn:hover:not(:disabled) { background: var(--accent-dim); }
+  #fitBtn:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
 
   .params-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .param-group { display: flex; flex-direction: column; gap: 6px; }
@@ -279,7 +302,7 @@
     white-space: nowrap;
   }
 
-  .size-display { display: flex; align-items: center; gap: 10px; }
+  .size-display { flex: 1; display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
 
   .size-value {
     font-family: 'Space Mono', monospace;
@@ -288,6 +311,7 @@
     transition: color 0.3s;
     min-width: 70px;
     text-align: right;
+    white-space: nowrap;
   }
 
   .size-bar-wrap {
@@ -400,6 +424,13 @@
     background: #00ffaa;
     box-shadow: 0 0 20px var(--accent-mid);
     transform: translateY(-1px);
+  }
+
+  #convertBtn.cancel, #convertBtn.cancel:hover:not(:disabled) {
+    background: transparent;
+    color: var(--error);
+    box-shadow: inset 0 0 0 1px var(--error);
+    transform: none;
   }
 
   #convertBtn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
@@ -567,7 +598,7 @@
 
 <div class="card">
   <h2>01 — Input</h2>
-  <button id="browseBtn" onclick="document.getElementById('fileInput').click()">Browse for video</button>
+  <button id="browseBtn" onclick="document.getElementById('fileInput').click()"><span class="for-mouse">Drop a video here, or click to browse</span><span class="for-touch">Browse for video</span></button>
   <div id="fileName" style="font-family:'Space Mono',monospace;font-size:0.85rem;color:var(--accent);margin-top:14px;word-break:break-all;"></div>
   <input type="file" id="fileInput" accept="video/*">
 </div>
@@ -590,7 +621,7 @@
     <div class="param-group full">
       <label>Width — Output width (px)</label>
       <div class="input-row">
-        <input type="range" id="widthRange" min="120" max="960" step="40" value="480" oninput="onParamChange('width', this.value)">
+        <input type="range" id="widthRange" min="120" max="960" step="2" value="480" oninput="onParamChange('width', this.value)">
         <div class="value-badge" id="widthVal">480 px</div>
       </div>
     </div>
@@ -631,7 +662,7 @@
 
   <div id="sizeEstimator">
     <div class="estimator-row">
-      <span class="estimator-label">Est. output size</span>
+      <span class="estimator-label">Output size</span>
       <div class="size-display">
         <div class="size-bar-wrap">
           <div class="size-bar" id="sizeBar"></div>
@@ -639,7 +670,9 @@
         <div class="size-value" id="sizeValue">—</div>
       </div>
     </div>
-    <div class="size-note" id="sizeNote">Target: under 10 MB for easy sharing</div>
+    <div class="size-note" id="sizeNote"></div>
+    <button id="fitBtn" onclick="fitToLimit()">Fit to 10 MB</button>
+    <div class="size-note">Finds the widest version that fits, at your FPS and trim</div>
     <button class="platform-limits-btn" id="platformLimitsBtn" onclick="toggleSizeLimits()">
       <span id="platformLimitsArrow">▶</span> Platform file size limits
     </button>
@@ -673,7 +706,7 @@
     </div>
     <div class="progress-label" id="progressLabel">Uploading...</div>
   </div>
-  <div id="errorBox"></div>
+  <div id="errorBox" role="alert"></div>
 </div>
 
 <div class="card" id="resultCard">
@@ -691,72 +724,315 @@
 </div>
 
 <script>
+const MB = 1e6;
+const SIZE_LIMIT = 10 * MB;
+const EXTENSIONS = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', 'm4v'];
+const SETTLE_MS = 500;   // wait this long after the last change before measuring
+const POLL_MS = 400;
+
+const $ = id => document.getElementById(id);
+
 let selectedFile = null;
 let videoDuration = null;
 let trimStart = 0;
 let trimEnd = 0;
 let activeDrag = null;
-let resultFilename = null;
-let currentResultMeta = null;
-let currentBlobUrl = null;
-let currentFileName = null;
-let hasConverted = false;
 let selectedFormat = 'gif';
+
+let uploadId = null;       // the server's copy of selectedFile, once it's there
+let uploadXhr = null;
+let job = null;            // latest status of the job for the current settings
+let wanted = null;         // what the user is waiting for: 'convert', 'fit' or null
+let run = 0;               // goes up whenever older job replies stop mattering
+let settleTimer = null;
+
+let currentResult = null;
 let conversionHistory = [];
 
-const fileInput = document.getElementById('fileInput');
-fileInput.addEventListener('change', e => { if (e.target.files && e.target.files[0]) setFile(e.target.files[0]); });
-fileInput.addEventListener('input', e => { if (e.target.files && e.target.files[0]) setFile(e.target.files[0]); });
+// --- Choosing a file ---------------------------------------------------------
 
-function setFormat(fmt) {
-  selectedFormat = fmt;
-  document.getElementById('btnGif').classList.toggle('active', fmt === 'gif');
-  document.getElementById('btnWebm').classList.toggle('active', fmt === 'webm');
-  updateEstimate();
+const fileInput = $('fileInput');
+function onPicked() {
+  const file = fileInput.files && fileInput.files[0];
+  // Some browsers fire both input and change for one pick.
+  if (file && file !== selectedFile) setFile(file);
 }
+fileInput.addEventListener('change', onPicked);
+fileInput.addEventListener('input', onPicked);
+
+// The whole page takes drops, so a near miss doesn't make the browser leave the
+// page to play the video.
+const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+const setDropping = on => $('browseBtn').classList.toggle('dropping', on);
+
+document.addEventListener('dragenter', e => { if (hasFiles(e)) { e.preventDefault(); setDropping(true); } });
+document.addEventListener('dragover', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+});
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) setDropping(false); });
+document.addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  setDropping(false);
+  const files = e.dataTransfer.files;
+  if (files.length > 1) showError('Drop one video at a time');
+  else if (files.length) setFile(files[0]);
+});
 
 function setFile(file) {
+  const dot = file.name.lastIndexOf('.');
+  if (dot < 0 || !EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase())) {
+    showError(`"${file.name}" isn't a supported video file`);
+    return;
+  }
+
+  forgetUpload();
   selectedFile = file;
   videoDuration = null;
   trimStart = 0;
   trimEnd = 0;
+  job = null;
+  setWanted(null);
 
-  const browseBtn = document.getElementById('browseBtn');
-  browseBtn.classList.add('has-file');
-  browseBtn.textContent = '✅ ' + file.name;
-  document.getElementById('fileName').textContent = formatSize(file.size);
-  document.getElementById('errorBox').style.display = 'none';
+  $('browseBtn').classList.add('has-file');
+  $('browseBtn').textContent = '✅ ' + file.name;
+  $('fileName').textContent = formatSize(file.size);
+  $('errorBox').style.display = 'none';
+  $('trimSection').style.display = 'none';
+  $('sizeEstimator').style.display = 'block';
 
-  const btn = document.getElementById('convertBtn');
-  btn.disabled = false;
-  btn.textContent = 'Convert →';
-
+  // The browser can usually read the length right away, so trimming can start
+  // during the upload. For formats it can't play, the server tells us.
   const url = URL.createObjectURL(file);
   const vid = document.createElement('video');
   vid.preload = 'metadata';
-  vid.src = url;
   vid.onloadedmetadata = () => {
-    videoDuration = isFinite(vid.duration) ? vid.duration : null;
-    window.inputBytesPerSec = videoDuration ? (file.size / videoDuration) : null;
     URL.revokeObjectURL(url);
-    if (videoDuration) {
-      trimStart = 0;
-      trimEnd = videoDuration;
-      initTrimSlider();
+    if (file === selectedFile && !videoDuration && isFinite(vid.duration)) setDuration(vid.duration);
+  };
+  vid.onerror = () => URL.revokeObjectURL(url);
+  vid.src = url;
+
+  uploadFile();
+}
+
+function setDuration(seconds) {
+  videoDuration = seconds;
+  trimStart = 0;
+  trimEnd = seconds;
+  $('trimSection').style.display = 'block';
+  $('trimTotal').textContent = 'total: ' + formatTime(seconds);
+  updateTrimUI();
+}
+
+function uploadFile() {
+  const file = selectedFile;
+  uploadId = null;
+  job = null;
+  if (uploadXhr) uploadXhr.abort();
+  const xhr = uploadXhr = new XMLHttpRequest();
+  xhr.fraction = 0;
+  xhr.open('POST', '/upload?name=' + encodeURIComponent(file.name));
+  xhr.upload.onprogress = e => {
+    if (e.lengthComputable) xhr.fraction = e.loaded / e.total;
+    render();
+  };
+  xhr.onload = () => {
+    if (xhr !== uploadXhr) return;
+    uploadXhr = null;
+    let reply = {};
+    try { reply = JSON.parse(xhr.responseText); } catch {}
+    if (xhr.status !== 200) return uploadFailed(reply.error || `Upload failed (${xhr.status})`);
+    uploadId = reply.id;
+    if (!videoDuration && reply.duration) setDuration(reply.duration);
+    startJob();
+  };
+  xhr.onerror = () => {
+    if (xhr !== uploadXhr) return;
+    uploadXhr = null;
+    uploadFailed('Upload failed. Is the server reachable?');
+  };
+  xhr.send(file);
+  render();
+}
+
+function uploadFailed(message) {
+  job = { state: 'error', error: message };
+  setWanted(null);
+  showError(message);
+}
+
+function forgetUpload() {
+  run++;
+  clearTimeout(settleTimer);
+  if (uploadXhr) { const xhr = uploadXhr; uploadXhr = null; xhr.abort(); }
+  if (uploadId) navigator.sendBeacon(`/upload/${uploadId}/delete`);
+  uploadId = null;
+}
+window.addEventListener('pagehide', e => { if (!e.persisted) forgetUpload(); });
+
+// --- Measuring and converting ------------------------------------------------
+
+function settingsChanged() {
+  if (!selectedFile || wanted) return;
+  run++;
+  job = null;
+  clearTimeout(settleTimer);
+  if (uploadId) settleTimer = setTimeout(startJob, SETTLE_MS);
+  render();
+}
+
+async function startJob(full = false) {
+  clearTimeout(settleTimer);
+  if (!uploadId) return;
+  const thisRun = ++run;
+  const body = {
+    upload: uploadId,
+    fps: $('fpsRange').value,
+    width: $('widthRange').value,
+    format: selectedFormat,
+    start_time: trimStart.toFixed(2),
+    full: full === true || wanted === 'convert',
+  };
+  if (videoDuration) body.duration = (trimEnd - trimStart).toFixed(2);
+  if (wanted === 'fit') body.fit_bytes = SIZE_LIMIT;
+  job = { state: 'queued', progress: 0 };
+  render();
+
+  try {
+    let resp = await fetch('/jobs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    while (thisRun === run) {
+      if (resp.status === 404) {
+        // The server drops uploads after an idle hour or a restart: send it again.
+        uploadFile();
+        return;
+      }
+      const status = await resp.json();
+      if (thisRun !== run) return;
+      if (!resp.ok) throw new Error(status.error || 'Conversion failed');
+      job = status;
+      if (['done', 'estimated', 'error', 'cancelled'].includes(job.state)) return jobEnded();
+      render();
+      await new Promise(resolve => setTimeout(resolve, POLL_MS));
+      if (thisRun !== run) return;
+      resp = await fetch('/jobs/' + job.id);
     }
-    document.getElementById('sizeEstimator').style.display = 'block';
-    updateEstimate();
-  };
-  vid.onerror = () => {
-    URL.revokeObjectURL(url);
-    document.getElementById('sizeEstimator').style.display = 'block';
-    updateEstimate();
-  };
+  } catch (err) {
+    if (thisRun !== run) return;
+    job = { state: 'error', error: err.message };
+    jobEnded();
+  }
+}
+
+function jobEnded() {
+  if (job.state === 'done') {
+    if (wanted === 'fit') setWidth(job.width);
+    if (wanted) return fetchResult();
+  } else if (job.state === 'estimated' && wanted === 'convert') {
+    return startJob(true);
+  } else if (wanted) {
+    if (job.error) showError(job.error);
+    setWanted(null);
+  }
+  render();
+}
+
+function convert() {
+  if (!selectedFile) return;
+  if (wanted) return cancelWanted();
+  want('convert');
+}
+
+function fitToLimit() {
+  if (selectedFile && !wanted) want('fit');
+}
+
+function want(what) {
+  $('errorBox').style.display = 'none';
+  setWanted(what);
+  if (!uploadId) {
+    if (!uploadXhr) uploadFile();   // the last attempt failed
+    return;                         // it starts by itself after the upload
+  }
+  // A background job for these settings may be running or finished already.
+  if (what === 'convert' && job && job.state === 'done') fetchResult();
+  else if (what === 'fit' || !job || ['estimated', 'error', 'cancelled'].includes(job.state)) startJob();
+}
+
+function cancelWanted() {
+  run++;
+  if (job && job.id) fetch(`/jobs/${job.id}/cancel`, { method: 'POST' }).catch(() => {});
+  if (job) job = { state: 'cancelled', estimate: job.estimate };
+  setWanted(null);
+}
+
+async function fetchResult() {
+  const thisRun = run;
+  const done = job;
+  $('progressLabel').textContent = 'Downloading...';
+  try {
+    const resp = await fetch(`/jobs/${done.id}/result`);
+    if (thisRun !== run) return;
+    if (resp.status === 404) return startJob(true);
+    if (!resp.ok) throw new Error(`server error ${resp.status}`);
+    const blob = await resp.blob();
+    if (thisRun !== run) return;
+    if (currentResult) conversionHistory.unshift(currentResult);
+    currentResult = {
+      url: URL.createObjectURL(blob),
+      name: selectedFile.name.replace(/\.[^.]*$/, '') + '.' + selectedFormat,
+      bytes: blob.size,
+      fps: $('fpsRange').value,
+      width: done.width,
+      format: selectedFormat,
+    };
+    setWanted(null);
+    renderHistory();
+    showResult();
+  } catch (err) {
+    if (thisRun !== run) return;
+    setWanted(null);
+    showError('Download failed: ' + err.message);
+  }
+}
+
+// Settings are locked while the user waits, so a stray touch can't throw away
+// a long conversion.
+function setWanted(what) {
+  wanted = what;
+  document.querySelectorAll('.params-grid input, .params-grid button, .trim-inputs input')
+    .forEach(el => { el.disabled = !!what; });
+  $('trimSection').classList.toggle('locked', !!what);
+  render();
+}
+
+// --- Settings ----------------------------------------------------------------
+
+function setFormat(fmt) {
+  selectedFormat = fmt;
+  $('btnGif').classList.toggle('active', fmt === 'gif');
+  $('btnWebm').classList.toggle('active', fmt === 'webm');
+  settingsChanged();
+}
+
+function setWidth(width) {
+  $('widthRange').value = width;
+  $('widthVal').textContent = width + ' px';
+}
+
+function onParamChange(type, val) {
+  if (type === 'fps') $('fpsVal').textContent = val + ' fps';
+  else $('widthVal').textContent = val + ' px';
+  settingsChanged();
 }
 
 function formatSize(bytes) {
-  if (bytes > 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-  return (bytes / 1024).toFixed(0) + ' KB';
+  if (bytes >= MB) return (bytes / MB).toFixed(1) + ' MB';
+  return Math.ceil(bytes / 1000) + ' KB';
 }
 
 function formatTime(secs) {
@@ -778,35 +1054,29 @@ function parseTime(str) {
   return null;
 }
 
-function initTrimSlider() {
-  document.getElementById('trimSection').style.display = 'block';
-  document.getElementById('trimTotal').textContent = 'total: ' + formatTime(videoDuration);
-  updateTrimUI();
-}
-
 function updateTrimUI() {
   const pctStart = trimStart / videoDuration;
   const pctEnd = trimEnd / videoDuration;
 
-  document.getElementById('handleStart').style.left = (pctStart * 100) + '%';
-  document.getElementById('handleEnd').style.left = (pctEnd * 100) + '%';
-  document.getElementById('trimRange').style.left = (pctStart * 100) + '%';
-  document.getElementById('trimRange').style.width = ((pctEnd - pctStart) * 100) + '%';
+  $('handleStart').style.left = (pctStart * 100) + '%';
+  $('handleEnd').style.left = (pctEnd * 100) + '%';
+  $('trimRange').style.left = (pctStart * 100) + '%';
+  $('trimRange').style.width = ((pctEnd - pctStart) * 100) + '%';
 
-  const inStart = document.getElementById('inputStart');
-  const inEnd = document.getElementById('inputEnd');
+  const inStart = $('inputStart');
+  const inEnd = $('inputEnd');
   if (document.activeElement !== inStart) inStart.value = formatTime(trimStart);
   if (document.activeElement !== inEnd) inEnd.value = formatTime(trimEnd);
   inStart.classList.remove('invalid');
   inEnd.classList.remove('invalid');
 
-  document.getElementById('clipDuration').textContent = formatTime(trimEnd - trimStart);
-  updateEstimate();
+  $('clipDuration').textContent = formatTime(trimEnd - trimStart);
+  settingsChanged();
 }
 
 function onManualInput(which, val) {
   const secs = parseTime(val);
-  const input = document.getElementById(which === 'start' ? 'inputStart' : 'inputEnd');
+  const input = $(which === 'start' ? 'inputStart' : 'inputEnd');
   if (secs === null || secs < 0 || secs > videoDuration) {
     input.classList.add('invalid');
     return;
@@ -822,32 +1092,32 @@ function onManualInput(which, val) {
   }
 }
 
-function onManualBlur(which, val) {
-  const input = document.getElementById(which === 'start' ? 'inputStart' : 'inputEnd');
+function onManualBlur(which) {
+  const input = $(which === 'start' ? 'inputStart' : 'inputEnd');
   input.value = formatTime(which === 'start' ? trimStart : trimEnd);
   input.classList.remove('invalid');
 }
 
-document.addEventListener('mousedown', e => {
-  if (e.target.id === 'handleStart') { activeDrag = 'start'; e.target.classList.add('dragging'); e.preventDefault(); }
-  if (e.target.id === 'handleEnd') { activeDrag = 'end'; e.target.classList.add('dragging'); e.preventDefault(); }
-});
-document.addEventListener('touchstart', e => {
+function startDrag(e) {
+  if (wanted) return;
   if (e.target.id === 'handleStart') activeDrag = 'start';
-  if (e.target.id === 'handleEnd') activeDrag = 'end';
-}, { passive: true });
-
+  else if (e.target.id === 'handleEnd') activeDrag = 'end';
+  else return;
+  e.target.classList.add('dragging');
+  if (e.type === 'mousedown') e.preventDefault();
+}
+document.addEventListener('mousedown', startDrag);
+document.addEventListener('touchstart', startDrag, { passive: true });
 document.addEventListener('mousemove', onDrag);
 document.addEventListener('touchmove', onDrag, { passive: true });
 document.addEventListener('mouseup', stopDrag);
 document.addEventListener('touchend', stopDrag);
 
 function onDrag(e) {
-  if (!activeDrag || !videoDuration) return;
-  const wrap = document.getElementById('trimSliderWrap');
-  const rect = wrap.getBoundingClientRect();
+  if (!activeDrag || !videoDuration || wanted) return;
+  const rect = $('trimSliderWrap').getBoundingClientRect();
   const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-  let pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   const secs = pct * videoDuration;
   const minGap = 0.5;
   if (activeDrag === 'start') {
@@ -860,278 +1130,140 @@ function onDrag(e) {
 
 function stopDrag() {
   if (!activeDrag) return;
-  document.getElementById('handle' + (activeDrag === 'start' ? 'Start' : 'End')).classList.remove('dragging');
+  $('handle' + (activeDrag === 'start' ? 'Start' : 'End')).classList.remove('dragging');
   activeDrag = null;
 }
 
-function onParamChange(type, val) {
-  if (type === 'fps') document.getElementById('fpsVal').textContent = val + ' fps';
-  else document.getElementById('widthVal').textContent = val + ' px';
-  updateEstimate();
-}
-
 function toggleSizeLimits() {
-  const panel = document.getElementById('sizeLimitsPanel');
-  const btn = document.getElementById('platformLimitsBtn');
-  const arrow = document.getElementById('platformLimitsArrow');
-  const isOpen = panel.classList.toggle('open');
-  btn.classList.toggle('open', isOpen);
-  arrow.textContent = isOpen ? '▼' : '▶';
+  const isOpen = $('sizeLimitsPanel').classList.toggle('open');
+  $('platformLimitsBtn').classList.toggle('open', isOpen);
+  $('platformLimitsArrow').textContent = isOpen ? '▼' : '▶';
 }
 
-function updateEstimate() {
-  if (!selectedFile) return;
+// --- Display -----------------------------------------------------------------
 
-  const fps = parseInt(document.getElementById('fpsRange').value);
-  const width = parseInt(document.getElementById('widthRange').value);
-  const effectiveDuration = videoDuration ? (trimEnd - trimStart) : null;
+function render() {
+  renderSize();
+  renderButtons();
+}
 
-  if (!effectiveDuration) {
-    document.getElementById('sizeValue').textContent = '?';
-    document.getElementById('sizeNote').textContent = 'Duration unknown — estimate unavailable';
-    return;
-  }
+function renderSize() {
+  const exact = job && job.state === 'done';
+  const guess = job && job.estimate;
+  let low, high, text, note;
 
-  let bitsPerPixelPerFrame;
-
-  const key = selectedFile.name + '_' + selectedFile.size;
-  if (window.measuredConstants && window.measuredConstants[key]) {
-    bitsPerPixelPerFrame = window.measuredConstants[key].const;
-    if (selectedFormat === 'webm') bitsPerPixelPerFrame *= 0.15;
+  if (exact) {
+    low = high = job.bytes;
+    text = formatSize(job.bytes);
+    note = low <= SIZE_LIMIT ? '✓ Exact size. Fits under 10 MB' : '✗ Exact size. Over 10 MB';
+  } else if (guess) {
+    low = guess.low;
+    high = guess.high;
+    text = low >= MB
+      ? `${(low / MB).toFixed(low < 10 * MB ? 1 : 0)}–${(high / MB).toFixed(high < 10 * MB ? 1 : 0)} MB`
+      : '~' + formatSize(guess.mid);
+    if (high <= SIZE_LIMIT) note = '✓ Should fit under 10 MB';
+    else if (low <= SIZE_LIMIT) note = '⚠ Might go over 10 MB';
+    else note = '✗ Will be over 10 MB';
+    if (job.state === 'converting' && wanted !== 'fit') note += '. Getting the exact size...';
+    else if (job.state === 'estimated') note += '. Estimated from samples';
   } else {
-    const LOW_BPS = 500_000;
-    const HIGH_BPS = 8_000_000;
-    const LOW_CONST = 2.0;
-    const HIGH_CONST = 6.5;
-    let complexityFactor = 0.5;
-    if (window.inputBytesPerSec) {
-      complexityFactor = Math.max(0, Math.min(1,
-        (window.inputBytesPerSec - LOW_BPS) / (HIGH_BPS - LOW_BPS)
-      ));
-    }
-    bitsPerPixelPerFrame = LOW_CONST + (HIGH_CONST - LOW_CONST) * complexityFactor;
-    if (selectedFormat === 'webm') bitsPerPixelPerFrame *= 0.15;
+    text = '—';
+    if (uploadXhr) note = `Uploading ${Math.round(uploadXhr.fraction * 100)}%. The size shows up right after`;
+    else if (job && job.state === 'error') note = 'Size unavailable: ' + job.error;
+    else if (job && job.state === 'cancelled') note = 'Cancelled';
+    else note = 'Measuring your clip...';
   }
 
-  const measured = window.measuredConstants && window.measuredConstants[key];
-  const timestampsMatch = measured &&
-    Math.abs(trimStart - (window.lastConvertedStart ?? trimStart)) < 0.5 &&
-    Math.abs(trimEnd - (window.lastConvertedEnd ?? trimEnd)) < 0.5;
+  const color = low === undefined ? '' : high <= SIZE_LIMIT ? 'green' : low <= SIZE_LIMIT ? 'yellow' : 'red';
+  $('sizeValue').textContent = text;
+  $('sizeValue').className = 'size-value ' + color;
+  $('sizeBar').className = 'size-bar ' + color;
+  $('sizeBar').style.width = low === undefined ? '0%' : Math.min((low + high) / 2 / (4 * SIZE_LIMIT) * 100, 100) + '%';
+  $('sizeNote').textContent = note;
+}
 
-  const height = Math.round(width * 9 / 16);
-  const estimatedBytes = (width * height * fps * effectiveDuration * bitsPerPixelPerFrame) / 8;
-  const estimatedMB = estimatedBytes / (1024 * 1024);
+function renderButtons() {
+  const ready = job && job.state === 'done';
+  $('convertBtn').disabled = !selectedFile;
+  $('convertBtn').classList.toggle('cancel', !!wanted);
+  $('convertBtn').textContent = !selectedFile ? 'Select a video first'
+    : wanted ? 'Cancel'
+    : ready ? `Get ${selectedFormat === 'gif' ? 'GIF' : 'WebM'} (${formatSize(job.bytes)}) →`
+    : 'Convert →';
+  $('fitBtn').disabled = !selectedFile || !!wanted;
 
-  const sizeValue = document.getElementById('sizeValue');
-  const sizeBar = document.getElementById('sizeBar');
-  const sizeNote = document.getElementById('sizeNote');
-
-  sizeValue.textContent = estimatedMB.toFixed(1) + ' MB';
-  const pct = Math.min((estimatedMB / 40) * 100, 100);
-  sizeBar.style.width = pct + '%';
-
-  sizeValue.className = 'size-value';
-  sizeBar.className = 'size-bar';
-
-  if (estimatedMB <= 10) {
-    sizeValue.classList.add('green');
-    sizeBar.classList.add('green');
-    if (timestampsMatch) {
-      sizeNote.textContent = '✓ Under 10 MB — calibrated from previous conversion (most accurate at similar timestamps)';
-    } else if (hasConverted || selectedFile) {
-      sizeNote.textContent = '✓ Under 10 MB — uncalibrated. Convert at these timestamps for a more accurate estimate';
-    } else {
-      sizeNote.textContent = '✓ Under 10 MB — good to go';
-    }
-  } else if (estimatedMB <= 25) {
-    sizeValue.classList.add('yellow');
-    sizeBar.classList.add('yellow');
-    if (timestampsMatch) {
-      sizeNote.textContent = '⚠ Getting large — calibrated from previous conversion (most accurate at similar timestamps)';
-    } else if (hasConverted || selectedFile) {
-      sizeNote.textContent = '⚠ Getting large — uncalibrated. Convert at these timestamps for a more accurate estimate';
-    } else {
-      sizeNote.textContent = '⚠ Getting large — consider lower FPS or width';
-    }
-  } else {
-    sizeValue.classList.add('red');
-    sizeBar.classList.add('red');
-    if (timestampsMatch) {
-      sizeNote.textContent = '✗ Very large — calibrated from previous conversion (most accurate at similar timestamps)';
-    } else if (hasConverted || selectedFile) {
-      sizeNote.textContent = '✗ Very large — uncalibrated. Convert at these timestamps for a more accurate estimate';
-    } else {
-      sizeNote.textContent = '✗ Very large — reduce FPS, width, or clip length';
-    }
+  $('progressWrap').style.display = wanted ? 'flex' : 'none';
+  if (!wanted) return;
+  let progress = 0, label = 'Starting...';
+  if (uploadXhr) {
+    progress = uploadXhr.fraction;
+    label = `Uploading... ${Math.round(progress * 100)}%`;
+  } else if (job) {
+    progress = job.progress || 0;
+    if (job.state === 'queued') label = 'Waiting for the server...';
+    else if (job.state === 'sampling') label = 'Measuring your clip...';
+    else if (job.state === 'done') label = 'Downloading...';
+    else if (wanted === 'fit' && job.attempt) label = `Trying ${job.width}px wide (attempt ${job.attempt})...`;
+    else label = `Converting... ${Math.round(progress * 100)}%`;
   }
+  $('progressBar').style.width = progress * 100 + '%';
+  $('progressLabel').textContent = label;
 }
 
-async function convert() {
-  if (!selectedFile) return;
+function showResult() {
+  const { url, format, bytes, fps, width } = currentResult;
+  const img = $('gifPreview');
+  const vid = $('videoPreview');
+  const isVideo = format === 'webm';
+  img.style.display = isVideo ? 'none' : 'block';
+  vid.style.display = isVideo ? 'block' : 'none';
+  if (isVideo) { vid.src = url; } else { vid.removeAttribute('src'); vid.load(); img.src = url; }
 
-  const btn = document.getElementById('convertBtn');
-  const progressWrap = document.getElementById('progressWrap');
-  const errorBox = document.getElementById('errorBox');
-
-  errorBox.style.display = 'none';
-  btn.disabled = true;
-  btn.textContent = 'Converting...';
-  progressWrap.style.display = 'flex';
-  animateProgress();
-
-  const formData = new FormData();
-  formData.append('file', selectedFile);
-  formData.append('fps', document.getElementById('fpsRange').value);
-  formData.append('width', document.getElementById('widthRange').value);
-  formData.append('start_time', trimStart.toFixed(2));
-  formData.append('format', selectedFormat);
-  if (videoDuration) {
-    formData.append('duration', (trimEnd - trimStart).toFixed(2));
-  }
-
-  try {
-    const resp = await fetch('/convert', { method: 'POST', body: formData });
-
-    if (!resp.ok) {
-      const data = await resp.json();
-      stopProgress();
-      showError(data.error || 'Conversion failed');
-      btn.disabled = false;
-      btn.textContent = 'Convert →';
-      return;
-    }
-
-    const sizeMB = parseFloat(resp.headers.get('X-File-Size-MB') || '0');
-    const fileName = resp.headers.get('X-File-Name') || 'output.' + selectedFormat;
-    const fmt = resp.headers.get('X-Format') || selectedFormat;
-    const blob = await resp.blob();
-    const blobUrl = URL.createObjectURL(blob);
-
-    stopProgress();
-
-    if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
-
-    if (resultFilename && currentResultMeta) {
-      conversionHistory.unshift({
-        blobUrl: currentBlobUrl,
-        filename: resultFilename,
-        ...currentResultMeta
-      });
-      renderHistory();
-    }
-
-    currentBlobUrl = blobUrl;
-    currentFileName = fileName;
-    resultFilename = fileName;
-    currentResultMeta = {
-      sizeMB,
-      fps: document.getElementById('fpsRange').value,
-      width: document.getElementById('widthRange').value,
-      format: fmt
-    };
-
-    showResult(sizeMB, blobUrl, fmt);
-    hasConverted = true;
-    calcAndStoreMeasured(sizeMB);
-    btn.disabled = false;
-    btn.textContent = 'Convert →';
-
-  } catch (err) {
-    stopProgress();
-    showError('Request failed: ' + err.message);
-    btn.disabled = false;
-    btn.textContent = 'Convert →';
-  }
-}
-
-function calcAndStoreMeasured(actualMB) {
-  if (!selectedFile || !videoDuration) return;
-  const fps = parseInt(currentResultMeta.fps);
-  const width = parseInt(currentResultMeta.width);
-  const duration = trimEnd - trimStart;
-  const height = Math.round(width * 9 / 16);
-  const actualBytes = actualMB * 1024 * 1024;
-  const measuredConst = (actualBytes * 8) / (width * height * fps * duration);
-  const key = selectedFile.name + '_' + selectedFile.size;
-  if (!window.measuredConstants) window.measuredConstants = {};
-  window.measuredConstants[key] = { const: measuredConst, fps, width, duration, format: currentResultMeta.format };
-  window.lastConvertedStart = trimStart;
-  window.lastConvertedEnd = trimEnd;
-  updateEstimate();
-}
-
-let progressInterval = null;
-let progressVal = 0;
-
-function animateProgress() {
-  progressVal = 0;
-  document.getElementById('progressBar').style.width = '0%';
-  document.getElementById('progressLabel').textContent = 'Uploading...';
-  progressInterval = setInterval(() => {
-    if (progressVal < 30) { progressVal += 2; document.getElementById('progressLabel').textContent = 'Uploading...'; }
-    else if (progressVal < 85) { progressVal += 0.4; document.getElementById('progressLabel').textContent = 'Converting...'; }
-    else if (progressVal < 95) { progressVal += 0.1; document.getElementById('progressLabel').textContent = 'Almost done...'; }
-    document.getElementById('progressBar').style.width = progressVal + '%';
-  }, 80);
-}
-
-function stopProgress() {
-  clearInterval(progressInterval);
-  document.getElementById('progressBar').style.width = '100%';
-  setTimeout(() => { document.getElementById('progressWrap').style.display = 'none'; }, 400);
-}
-
-function showResult(sizeMB, blobUrl, fmt) {
-  const resultCard = document.getElementById('resultCard');
-  resultCard.style.display = 'block';
-
-  const gifPreview = document.getElementById('gifPreview');
-  const videoPreview = document.getElementById('videoPreview');
-
-  if (fmt === 'webm') {
-    gifPreview.style.display = 'none';
-    videoPreview.src = blobUrl;
-    videoPreview.style.display = 'block';
-  } else {
-    videoPreview.style.display = 'none';
-    videoPreview.src = '';
-    gifPreview.src = blobUrl;
-    gifPreview.style.display = 'block';
-  }
-
-  document.getElementById('resultMeta').innerHTML = `
-    <div class="meta-chip">actual size <span>${sizeMB} MB</span></div>
-    <div class="meta-chip">fps <span>${currentResultMeta.fps}</span></div>
-    <div class="meta-chip">width <span>${currentResultMeta.width}px</span></div>
-    <div class="meta-chip">format <span>${fmt.toUpperCase()}</span></div>
+  $('resultMeta').innerHTML = `
+    <div class="meta-chip">size <span>${formatSize(bytes)}</span></div>
+    <div class="meta-chip">fps <span>${fps}</span></div>
+    <div class="meta-chip">width <span>${width}px</span></div>
+    <div class="meta-chip">format <span>${format.toUpperCase()}</span></div>
   `;
-  resultCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('resultCard').style.display = 'block';
+  $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function renderHistory() {
   if (!conversionHistory.length) return;
-  document.getElementById('historyList').style.display = 'block';
-  document.getElementById('historyItems').innerHTML = conversionHistory.map(item => `
-    <div class="history-item">
-      <div class="hi-name">${item.filename}</div>
-      <div class="hi-meta">${item.fps} fps · ${item.width}px · ${item.sizeMB} MB · ${(item.format || 'gif').toUpperCase()}</div>
-      <a class="hi-dl" href="${item.blobUrl}" download="${item.filename}">↓</a>
-    </div>
-  `).join('');
+  $('historyList').style.display = 'block';
+  $('historyItems').replaceChildren(...conversionHistory.map(item => {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+    const name = document.createElement('div');
+    name.className = 'hi-name';
+    name.textContent = item.name;
+    const meta = document.createElement('div');
+    meta.className = 'hi-meta';
+    meta.textContent = `${item.fps} fps · ${item.width}px · ${formatSize(item.bytes)} · ${item.format.toUpperCase()}`;
+    const link = document.createElement('a');
+    link.className = 'hi-dl';
+    link.href = item.url;
+    link.download = item.name;
+    link.textContent = '↓';
+    row.append(name, meta, link);
+    return row;
+  }));
 }
 
 function downloadResult() {
-  if (!currentBlobUrl) return;
+  if (!currentResult) return;
   const a = document.createElement('a');
-  a.href = currentBlobUrl;
-  a.download = currentFileName || 'output.' + selectedFormat;
+  a.href = currentResult.url;
+  a.download = currentResult.name;
   a.click();
 }
 
 function showError(msg) {
-  const box = document.getElementById('errorBox');
-  box.textContent = '⚠ ' + msg;
-  box.style.display = 'block';
+  $('errorBox').textContent = '⚠ ' + msg;
+  $('errorBox').style.display = 'block';
+  $('errorBox').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 </script>
 </body>

@@ -4,19 +4,34 @@ A self-hosted web app for converting video clips to GIFs. Built with Flask and F
 
 ## Features
 
-- Browse and select any common video format (mp4, mov, avi, mkv, webm, wmv, flv, m4v)
+- Drag and drop a video, or browse for one (mp4, mov, avi, mkv, webm, wmv, flv, m4v)
 - Adjustable FPS (1–30) and output width (120–960px)
 - Visual trim slider with dual handles to set start and end points. Supports manual timestamp input in h:mm:ss format for precise control on long videos
-- Live output size estimator that accounts for source video complexity via input bitrate, and learns from previous conversions of the same file for improved accuracy. Estimator indicates whether the current estimate is calibrated, uncalibrated, or a first-time estimate
-- High quality GIF output using FFmpeg 2-pass palette generation
-- GIFs are never saved to the server; delivered directly to the browser and downloaded client-side only
-- Inline GIF preview with one-click download
+- **Real output sizes, not guesses.** The video uploads once, as soon as you pick it. The app converts short samples to show a size range, then converts the clip in the background to show the exact size. By then the file is ready, so getting it is instant
+- **Fit to 10 MB.** Finds the largest width that fits under the limit at your chosen FPS and trim
+- High quality GIF output using FFmpeg 2-pass palette generation, or WebM with sound
+- Inline preview with one-click download
 - Sequential conversions without page refresh, with a history of previous conversions in the session
-- Mobile friendly; supports video capture and gallery selection from mobile browsers (tested on iPhone only)
+- Mobile friendly; supports video capture and gallery selection from mobile browsers
 
 ## Usage
 
-Point your browser at the app, browse for a video, adjust your parameters, trim your clip, and hit Convert. The estimated output size updates live as you adjust settings. Aim to keep it under 10 MB for easy sharing. After your first conversion of a file, the size estimator will be calibrated to that specific video for more accurate future estimates at the same timestamps.
+Point your browser at the app, drop in a video, adjust your parameters and trim your clip. The size updates after each change. Then hit Convert, or hit Fit to 10 MB to have the width chosen for you.
+
+Clips over 60 seconds, or with an estimated size over about 60 MB, only get a size range until you hit Convert.
+
+## Storage
+
+Uploaded videos and their conversions are kept in `/app/uploads` inside the container while you work on them. They are deleted when you close the page or pick another video, after an hour without use, and when the container starts. Leave enough free disk space for the videos you upload.
+
+## Scripting
+
+`POST /convert` uploads and converts in one request:
+
+```
+curl -F file=@clip.mp4 -F fps=10 -F width=480 -F start_time=0 -F duration=5 -F format=gif \
+  http://localhost:5757/convert -o clip.gif
+```
 
 ## Security
 
