@@ -884,6 +884,36 @@ def receive_chunk(uid, n):
     return '', 204
 
 
+@app.route('/uploads/<uid>/frame')
+def still_frame(uid):
+    """One frame as a JPEG, for previewing videos the browser can't play."""
+    with lock:
+        upload = uploads.get(uid)
+    if not upload:
+        return jsonify({'error': 'Upload expired'}), 404
+    upload.last_used = time.time()
+    try:
+        moment = float(request.args.get('t', 0))
+    except ValueError:
+        moment = math.nan
+    if not math.isfinite(moment):
+        return jsonify({'error': 'Invalid time'}), 400
+    need = prepare(upload)
+    if not need:
+        # The very end often has no frame of its own.
+        moment = max(0, min(moment, upload.info['duration'] - 0.1))
+        need = missing_for(upload, {'start': moment, 'duration': 0})
+    if need:
+        return jsonify({'missing': need}), 409
+    image = subprocess.run(
+        ['ffmpeg', '-nostdin', '-v', 'error', '-ss', str(moment), '-i', upload.path,
+         '-map', '0:v:0', '-frames:v', '1', '-vf', "scale='min(640,iw)':-2",
+         '-f', 'mjpeg', 'pipe:1'], capture_output=True, timeout=60).stdout
+    if not image:
+        return jsonify({'error': 'No frame there'}), 422
+    return send_file(io.BytesIO(image), mimetype='image/jpeg')
+
+
 @app.route('/uploads/<uid>/delete', methods=['POST'])
 def drop_upload(uid):
     delete_upload(uid)

@@ -163,7 +163,7 @@
     transition: all 0.2s;
   }
   .fit-options button:hover:not(:disabled), .fit-label button:hover:not(:disabled) { background: var(--accent-dim); }
-  .fit-options button:disabled, .fit-label button:disabled, .format-btn:disabled, .tabs button:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
+  .fit-options button:disabled, .fit-label button:disabled, .format-btn:disabled, .tabs button:disabled, .params-grid :disabled, #trimSection.locked .trim-handle, #trimSection.locked .trim-inputs, .trim-controls button:disabled { opacity: 0.4; cursor: not-allowed; }
 
   .params-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .param-group { display: flex; flex-direction: column; gap: 6px; }
@@ -260,6 +260,59 @@
     display: flex;
     align-items: center;
     margin: 0 9px;
+    cursor: pointer;
+    touch-action: pan-y;
+  }
+
+  .trim-preview { position: relative; min-height: 120px; border-radius: 8px; overflow: hidden; background: #000; border: 1px solid var(--border); }
+  .trim-preview video, .trim-preview img { display: block; width: 100%; max-height: 300px; object-fit: contain; }
+  .trim-preview [hidden] { display: none; }
+
+  .trim-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0;
+    font-family: 'Space Mono', monospace;
+    font-size: 0.8rem;
+  }
+  #playheadTime {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 1;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.7);
+    color: var(--accent);
+    font-family: 'Space Mono', monospace;
+    font-size: 0.8rem;
+  }
+  .trim-controls button {
+    flex: 1;
+    padding: 8px 12px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .trim-controls button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .trim-controls [hidden] { display: none; }
+  @media (max-width: 480px) {
+    .trim-controls { font-size: 0.75rem; }
+    .trim-controls button { padding: 10px 4px; }
+  }
+
+  .trim-playhead {
+    position: absolute;
+    width: 2px;
+    height: 24px;
+    margin-left: -1px;
+    background: var(--text);
+    pointer-events: none;
   }
 
   .trim-track {
@@ -544,8 +597,12 @@
 
   .meta-chip span { color: var(--accent); }
 
-  #downloadBtn {
-    width: 100%;
+  .result-actions { display: flex; gap: 10px; }
+  .result-actions [hidden], #shareNote[hidden] { display: none; }
+  .result-actions #shareBtn { background: var(--accent); color: #000; }
+
+  .result-actions button {
+    flex: 1;
     padding: 14px;
     background: transparent;
     color: var(--accent);
@@ -559,7 +616,7 @@
     transition: all 0.2s;
   }
 
-  #downloadBtn:hover { background: var(--accent-dim); box-shadow: 0 0 16px var(--accent-dim); }
+  .result-actions button:not(#shareBtn):hover { background: var(--accent-dim); box-shadow: 0 0 16px var(--accent-dim); }
 
   .history-list {
     margin-top: 16px;
@@ -648,9 +705,20 @@
       <label>Trim</label>
       <div class="trim-clip-badge">clip: <span id="clipDuration">—</span></div>
     </div>
+    <div class="trim-preview">
+      <span id="playheadTime">0:00</span>
+      <video id="trimVideo" muted playsinline preload="auto"></video>
+      <img id="trimImage" alt="Frame at the chosen time" hidden>
+    </div>
+    <div class="trim-controls">
+      <button id="playClip" onclick="togglePlay()">▶ Play</button>
+      <button class="trim-edit" onclick="trimHere('start')">Start here</button>
+      <button class="trim-edit" onclick="trimHere('end')">End here</button>
+    </div>
     <div class="trim-slider-wrap" id="trimSliderWrap">
       <div class="trim-track"></div>
       <div class="trim-range" id="trimRange"></div>
+      <div class="trim-playhead" id="playhead"></div>
       <div class="trim-handle" id="handleStart"></div>
       <div class="trim-handle" id="handleEnd"></div>
     </div>
@@ -763,7 +831,12 @@
     <video id="videoPreview" controls loop autoplay style="display:none; max-width:100%; max-height:300px; margin:0 auto;"></video>
   </div>
   <div class="result-meta" id="resultMeta"></div>
-  <button id="downloadBtn" onclick="downloadResult()">↓ Download</button>
+  <div class="result-actions">
+    <button id="shareBtn" onclick="shareResult()" hidden>Share</button>
+    <button id="copyBtn" onclick="copyResult()" hidden>Copy</button>
+    <button id="downloadBtn" onclick="downloadResult()">↓ Download</button>
+  </div>
+  <div class="size-note" id="shareNote" hidden>To share straight to Messages or Discord, open this page over HTTPS</div>
   <div class="history-list" id="historyList" style="display:none">
     <div class="history-label">Previous conversions</div>
     <div id="historyItems"></div>
@@ -778,6 +851,7 @@ const MIN_WIDTH = 120, MAX_WIDTH = 960;
 // GIF can't play faster than 50 fps at the right speed (see MAX_FPS in app.py),
 // so there the 60 button makes 50.
 const MAX_FPS = { gif: 50, webm: 60 };
+const MIN_CLIP = 0.5;      // seconds
 const SETTLE_MS = 500;   // wait this long after the last change before measuring
 const POLL_MS = 400;
 const SENDING_AT_ONCE = 3;
@@ -797,7 +871,11 @@ let sourceWidth = 0;
 let sourceFps = 0;         // 0 until the server has told us
 let trimStart = 0;
 let trimEnd = 0;
-let activeDrag = null;
+let activeDrag = null;     // 'start', 'end' or 'playhead'
+let playhead = 0;          // the moment the preview shows, in seconds
+let previewUrl = null;
+let stills = false;        // the browser can't play it, so the server sends frames
+let peek = null;           // the still frame being fetched, see showStill()
 let selectedFormat = 'gif';
 let mode = 'fit';          // 'fit' finds the width for a size, 'manual' has sliders
 let fitFps = 20;           // the preset picked in the fit tab
@@ -870,14 +948,19 @@ function setFile(file) {
 
   // The browser can usually read the length right away, so trimming can start
   // during the upload. For formats it can't play, the server tells us.
-  const url = URL.createObjectURL(file);
-  const vid = document.createElement('video');
-  vid.preload = 'metadata';
+  const vid = $('trimVideo');
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  const url = previewUrl = URL.createObjectURL(file);
+  peek = null;
+  useStills(false);
   vid.onloadedmetadata = () => {
-    URL.revokeObjectURL(url);
-    if (file === selectedFile && !videoDuration && isFinite(vid.duration)) setDuration(vid.duration);
+    if (url !== previewUrl) return;
+    if (!videoDuration && isFinite(vid.duration)) setDuration(vid.duration);
+    // Some browsers play just the sound of a video they can't decode.
+    if (!vid.videoWidth) useStills(true);
+    else vid.currentTime = 0.001;   // iPhones show nothing until told to go somewhere
   };
-  vid.onerror = () => URL.revokeObjectURL(url);
+  vid.onerror = () => { if (url === previewUrl) useStills(true); };
   vid.src = url;
 
   uploadFile();
@@ -887,9 +970,115 @@ function setDuration(seconds) {
   videoDuration = seconds;
   trimStart = 0;
   trimEnd = seconds;
+  playhead = 0;
   $('trimSection').style.display = 'block';
   $('trimTotal').textContent = 'total: ' + formatTime(seconds);
   updateTrimUI();
+  if (stills) showStill();
+}
+
+// --- Trim preview ------------------------------------------------------------
+
+function useStills(on) {
+  stills = on;
+  $('trimVideo').hidden = on;
+  $('trimImage').hidden = !on;
+  $('trimImage').removeAttribute('src');
+  $('playClip').hidden = on;
+  if (on && videoDuration) showStill();
+}
+
+// Show a moment in the preview, without moving the trim.
+function goTo(seconds) {
+  playhead = Math.max(0, Math.min(seconds, videoDuration));
+  renderPlayhead();
+  if (stills) return showStill();
+  const vid = $('trimVideo');
+  vid.pause();
+  // Seeking again before the last seek is done would leave the picture frozen
+  // while dragging. 'seeked' catches up.
+  if (!vid.seeking) vid.currentTime = Math.min(playhead, Math.max(0, videoDuration - 0.05));
+}
+
+$('trimVideo').addEventListener('seeked', () => {
+  const vid = $('trimVideo');
+  const target = Math.min(playhead, Math.max(0, videoDuration - 0.05));
+  if (vid.paused && videoDuration && Math.abs(vid.currentTime - target) > 0.02) vid.currentTime = target;
+});
+
+function togglePlay() {
+  const vid = $('trimVideo');
+  if (!vid.paused) return vid.pause();
+  if (playhead < trimStart || playhead >= trimEnd - 0.1) {
+    playhead = trimStart;
+    vid.currentTime = trimStart;
+  }
+  vid.play().catch(() => {});
+}
+
+function followPlayback() {
+  const vid = $('trimVideo');
+  if (vid.paused) return;
+  if (!vid.seeking) {
+    if (vid.currentTime >= trimEnd || vid.currentTime < trimStart - 0.2) vid.currentTime = trimStart;
+    playhead = vid.currentTime;
+    renderPlayhead();
+  }
+  requestAnimationFrame(followPlayback);
+}
+$('trimVideo').addEventListener('play', () => { $('playClip').textContent = '❚❚ Pause'; followPlayback(); });
+$('trimVideo').addEventListener('pause', () => { $('playClip').textContent = '▶ Play'; });
+$('trimVideo').addEventListener('ended', () => {   // the clip runs to the very end
+  $('trimVideo').currentTime = playhead = trimStart;
+  $('trimVideo').play().catch(() => {});
+});
+
+function renderPlayhead() {
+  $('playhead').style.left = (videoDuration ? playhead / videoDuration * 100 : 0) + '%';
+  $('playheadTime').textContent = formatTime(playhead);
+}
+
+function trimHere(which) {
+  if (wanted || !videoDuration) return;
+  const moment = snap(playhead);
+  if (which === 'start') {
+    trimStart = Math.min(moment, videoDuration - MIN_CLIP);
+    if (trimEnd < trimStart + MIN_CLIP) trimEnd = videoDuration;
+  } else {
+    trimEnd = Math.max(moment, MIN_CLIP);
+    if (trimStart > trimEnd - MIN_CLIP) trimStart = 0;
+  }
+  updateTrimUI();
+}
+
+// Get one frame from the server. Only one is on its way at a time; if the
+// playhead has moved on by then, the next one follows.
+async function showStill() {
+  if (peek || !uploadId || !videoDuration) return;
+  const mine = peek = { url: previewUrl, missing: [] };
+  const moment = playhead;
+  try {
+    const resp = await fetch(`/uploads/${uploadId}/frame?t=${moment.toFixed(2)}`);
+    if (peek !== mine) return;
+    if (resp.status === 409) {
+      const { missing } = await resp.json();
+      if (peek !== mine) return;
+      mine.missing = missing;   // these go up next, and sendChunk() then tries again
+      if (transfer && !missing.every(n => transfer.received.has(n))) return sendChunks();
+      peek = null;
+      return showStill();
+    }
+    if (resp.ok) {
+      const blob = await resp.blob();
+      if (peek !== mine) return;
+      const old = $('trimImage').src;
+      $('trimImage').src = URL.createObjectURL(blob);
+      if (old) URL.revokeObjectURL(old);
+    }
+  } catch { /* the preview is a nicety; the next move tries again */ }
+  if (peek !== mine) return;
+  peek = null;
+  if (moment !== playhead) showStill();
 }
 
 // The file goes up in chunks, so the ones the current trim needs can go first.
@@ -917,12 +1106,14 @@ async function uploadFile() {
     uploadId = reply.id;
     t.chunkSize = reply.chunk_size;
     t.count = Math.ceil(file.size / t.chunkSize);
+    peek = null;
   } catch {
     if (t === transfer) uploadFailed('Upload failed. Is the server reachable?');
     return;
   }
   sendChunks();
   startJob();   // the reply says which chunks to send first
+  if (stills) showStill();
 }
 
 function stopTransfer() {
@@ -946,7 +1137,8 @@ function sendChunks() {
   const t = transfer;
   const isLeft = n => !t.received.has(n) && !t.sending.has(n);
   while (t.sending.size < SENDING_AT_ONCE) {
-    let next = t.first.find(isLeft);
+    let next = peek ? peek.missing.find(isLeft) : undefined;
+    if (next === undefined) next = t.first.find(isLeft);
     for (let n = 0; next === undefined && n < t.count; n++) if (isLeft(n)) next = n;
     if (next === undefined) break;
     sendChunk(t, next, 1);
@@ -980,6 +1172,10 @@ function sendChunk(t, n, attempt) {
     else sendChunks();
     if (waited) startJob();
     else render();
+    if (peek && peek.missing.length && peek.missing.every(m => t.received.has(m))) {
+      peek = null;
+      showStill();
+    }
   };
   xhr.send(t.file.slice(n * t.chunkSize, (n + 1) * t.chunkSize));
 }
@@ -1311,6 +1507,7 @@ async function fetchResult() {
     currentResult = {
       url: URL.createObjectURL(blob),
       name: selectedFile.name.replace(/\.[^.]*$/, '') + '.' + selectedFormat,
+      blob,
       bytes: blob.size,
       fps: chosenFps(),
       width: done.width,
@@ -1330,7 +1527,7 @@ async function fetchResult() {
 // a long conversion.
 function setWanted(waiting) {
   wanted = waiting;
-  document.querySelectorAll('#outputCard input, #outputCard button:not(#platformLimitsBtn), .trim-inputs input')
+  document.querySelectorAll('#outputCard input, #outputCard button:not(#platformLimitsBtn), .trim-inputs input, .trim-edit')
     .forEach(el => { el.disabled = waiting; });
   $('trimSection').classList.toggle('locked', waiting);
   render();
@@ -1381,9 +1578,10 @@ function formatSize(bytes) {
 }
 
 function formatTime(secs) {
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const s = Math.floor(secs % 60).toString().padStart(2, '0');
+  const tenths = Math.round(secs * 10);
+  const h = Math.floor(tenths / 36000);
+  const m = Math.floor(tenths / 600) % 60;
+  const s = Math.floor(tenths / 10 % 60).toString().padStart(2, '0') + (tenths % 10 ? '.' + tenths % 10 : '');
   if (h > 0) return h + ':' + m.toString().padStart(2, '0') + ':' + s;
   return m + ':' + s;
 }
@@ -1397,6 +1595,12 @@ function parseTime(str) {
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   if (parts.length === 2) return parts[0] * 60 + parts[1];
   return null;
+}
+
+// Trims are in tenths of a second, so what the boxes show is what you get. The
+// end of the video is the exception: it can fall between two tenths.
+function snap(seconds) {
+  return seconds > videoDuration - 0.05 ? videoDuration : Math.round(seconds * 10) / 10;
 }
 
 function updateTrimUI() {
@@ -1415,6 +1619,7 @@ function updateTrimUI() {
   inStart.classList.remove('invalid');
   inEnd.classList.remove('invalid');
 
+  renderPlayhead();
   $('clipDuration').textContent = formatTime(trimEnd - trimStart);
   settingsChanged();
 }
@@ -1427,13 +1632,12 @@ function onManualInput(which, val) {
     return;
   }
   input.classList.remove('invalid');
-  const minGap = 0.5;
   if (which === 'start') {
-    const newStart = Math.min(secs, trimEnd - minGap);
-    if (newStart >= 0) { trimStart = newStart; updateTrimUI(); }
+    const newStart = Math.min(secs, trimEnd - MIN_CLIP);
+    if (newStart >= 0) { trimStart = newStart; updateTrimUI(); goTo(trimStart); }
   } else {
-    const newEnd = Math.max(secs, trimStart + minGap);
-    if (newEnd <= videoDuration) { trimEnd = newEnd; updateTrimUI(); }
+    const newEnd = Math.max(secs, trimStart + MIN_CLIP);
+    if (newEnd <= videoDuration) { trimEnd = newEnd; updateTrimUI(); goTo(trimEnd); }
   }
 }
 
@@ -1444,11 +1648,12 @@ function onManualBlur(which) {
 }
 
 function startDrag(e) {
-  if (wanted) return;
-  if (e.target.id === 'handleStart') activeDrag = 'start';
-  else if (e.target.id === 'handleEnd') activeDrag = 'end';
+  if (!wanted && e.target.id === 'handleStart') activeDrag = 'start';
+  else if (!wanted && e.target.id === 'handleEnd') activeDrag = 'end';
+  else if ($('trimSliderWrap').contains(e.target)) activeDrag = 'playhead';   // just looking
   else return;
-  e.target.classList.add('dragging');
+  if (activeDrag === 'playhead') onDrag(e);
+  else e.target.classList.add('dragging');
   if (e.type === 'mousedown') e.preventDefault();
 }
 document.addEventListener('mousedown', startDrag);
@@ -1459,23 +1664,25 @@ document.addEventListener('mouseup', stopDrag);
 document.addEventListener('touchend', stopDrag);
 
 function onDrag(e) {
-  if (!activeDrag || !videoDuration || wanted) return;
+  if (!activeDrag || !videoDuration || (wanted && activeDrag !== 'playhead')) return;
   const rect = $('trimSliderWrap').getBoundingClientRect();
   const clientX = e.touches ? e.touches[0].clientX : e.clientX;
   const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  const secs = pct * videoDuration;
-  const minGap = 0.5;
+  const secs = snap(pct * videoDuration);
+  if (activeDrag === 'playhead') return goTo(secs);
   if (activeDrag === 'start') {
-    trimStart = Math.max(0, Math.min(secs, trimEnd - minGap));
+    trimStart = Math.max(0, Math.min(secs, trimEnd - MIN_CLIP));
   } else {
-    trimEnd = Math.min(videoDuration, Math.max(secs, trimStart + minGap));
+    trimEnd = Math.min(videoDuration, Math.max(secs, trimStart + MIN_CLIP));
   }
   updateTrimUI();
+  goTo(activeDrag === 'start' ? trimStart : trimEnd);
 }
 
 function stopDrag() {
   if (!activeDrag) return;
-  $('handle' + (activeDrag === 'start' ? 'Start' : 'End')).classList.remove('dragging');
+  $('handleStart').classList.remove('dragging');
+  $('handleEnd').classList.remove('dragging');
   activeDrag = null;
 }
 
@@ -1644,6 +1851,7 @@ function showResult() {
     <div class="meta-chip">width <span>${width}px</span></div>
     <div class="meta-chip">format <span>${format.toUpperCase()}</span></div>
   `;
+  showSharing();
   $('resultCard').style.display = 'block';
   $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -1668,6 +1876,42 @@ function renderHistory() {
     row.append(name, meta, link);
     return row;
   }));
+}
+
+function resultFile() {
+  const { blob, name } = currentResult;
+  return new File([blob], name, { type: blob.type });
+}
+
+// Browsers differ in what they allow, so only offer what will work here: phones
+// have a share sheet, while hardly any browser can copy a GIF. Offering a copy
+// of a still picture instead would just be confusing.
+function showSharing() {
+  const canShare = !!navigator.canShare && navigator.canShare({ files: [resultFile()] });
+  const canCopy = !!navigator.clipboard && !!window.ClipboardItem && !!ClipboardItem.supports &&
+    ClipboardItem.supports(currentResult.blob.type);
+  $('shareBtn').hidden = !canShare;
+  $('copyBtn').hidden = !canCopy;
+  $('copyBtn').textContent = 'Copy';
+  $('shareNote').hidden = isSecureContext || !matchMedia('(hover: none)').matches;
+}
+
+async function shareResult() {
+  try {
+    await navigator.share({ files: [resultFile()] });
+  } catch (err) {
+    if (err.name !== 'AbortError') showError("Couldn't share: " + err.message);   // else: closed the sheet
+  }
+}
+
+async function copyResult() {
+  const { blob } = currentResult;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+    $('copyBtn').textContent = '✓ Copied';
+  } catch (err) {
+    showError("Couldn't copy: " + err.message);
+  }
 }
 
 function downloadResult() {
