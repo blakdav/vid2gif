@@ -69,7 +69,7 @@
     border-radius: 8px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
   }
-  .changelog li { display: grid; grid-template-columns: 2.4em 1fr auto; gap: 10px; padding: 8px 0; line-height: 1.5; }
+  .changelog li { display: grid; grid-template-columns: 3em 1fr auto; gap: 10px; padding: 8px 0; line-height: 1.5; }
   .changelog li + li { border-top: 1px solid var(--border); }
   .changelog b { color: var(--accent); }
   .changelog time { color: var(--text-dim); }
@@ -339,6 +339,7 @@
   }
   .trim-controls button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   .trim-controls [hidden] { display: none; }
+  .trim-controls #soundBtn { flex: 0 0 9.5em; }
   @media (max-width: 480px) {
     .trim-controls { font-size: 0.75rem; }
     .trim-controls button { padding: 10px 4px; }
@@ -789,6 +790,7 @@
     </div>
     <div class="trim-controls">
       <button id="playClip" onclick="togglePlay()">▶ Play</button>
+      <button id="soundBtn" onclick="setSound(!soundOn)"></button>
     </div>
     <div class="trim-slider-wrap" id="trimSliderWrap">
       <div class="trim-track"></div>
@@ -964,18 +966,12 @@ let wanted = false;        // is the user waiting for the file?
 let run = 0;               // goes up whenever older job replies stop mattering
 let settleTimer = null;
 
-// Newest first. Every update adds a line here: a new version and a few words.
-// The first one is the version the page shows.
+// Newest first, a few words each. The first one is the version the page shows.
+// New features raise the second number (2.4), small fixes add a third (2.3.1).
 const CHANGELOG = [
-  ['2.9', 'Dec 29', 'Trim locks during playback. Steady result preview. Changelog'],
-  ['2.8', 'Dec 29', 'Click past conversions to view them'],
-  ['2.7', 'Dec 29', 'Scrub during playback'],
-  ['2.6', 'Dec 29', 'Trim preview. Share button'],
-  ['2.5', 'Dec 29', 'Fit to size and Manual tabs'],
-  ['2.4', 'Dec 29', 'No size limit option'],
-  ['2.3', 'Dec 29', 'Live sizes. Custom limit and fps'],
-  ['2.2', 'Dec 29', 'Trimmed part uploads first'],
-  ['2.1', 'Dec 29', 'Frame rate presets'],
+  ['2.3', 'Dec 29', 'View past conversions. Trim locks during playback. Preview sound'],
+  ['2.2', 'Dec 29', 'Trim preview. Share button'],
+  ['2.1', 'Dec 29', 'Faster uploads. Live sizes. Custom limits'],
   ['2.0', 'Dec 29', 'Real sizes, not guesses. Fit to 10 MB'],
   ['1.2', 'Mar 24', 'WebM output'],
   ['1.1', 'Mar 21', 'Works on iPhone'],
@@ -1081,6 +1077,7 @@ function useStills(on) {
   $('trimImage').hidden = !on;
   $('trimImage').removeAttribute('src');
   $('playClip').hidden = on;
+  $('soundBtn').hidden = on;
   if (on && videoDuration) showStill();
 }
 
@@ -1113,6 +1110,16 @@ $('trimVideo').addEventListener('seeked', () => {
   const target = Math.min(playhead, Math.max(0, videoDuration - 0.05));
   if (vid.paused && videoDuration && Math.abs(vid.currentTime - target) > 0.02) vid.currentTime = target;
 });
+
+// The preview has sound even for a GIF, to trim around what's being said.
+let soundOn = true;
+function setSound(on) {
+  soundOn = on;
+  $('trimVideo').muted = !on;
+  $('soundBtn').textContent = on ? 'Sound on' : 'Sound off';
+  $('soundBtn').setAttribute('aria-pressed', on);
+  try { localStorage.setItem('sound', on ? 'on' : 'off'); } catch {}   // private windows may refuse
+}
 
 function togglePlay() {
   if (playing) {
@@ -2095,6 +2102,9 @@ function buildChangelog() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape') box.open = false; });
 }
 
+let savedSound = null;
+try { savedSound = localStorage.getItem('sound'); } catch {}
+setSound(savedSound !== 'off');
 buildChangelog();
 buildFitOptions();
 renderMode();
