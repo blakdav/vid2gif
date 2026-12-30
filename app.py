@@ -637,13 +637,24 @@ def next_width(tries, aim, power=1.85):
 def fit(job):
     """Find the largest width whose real, converted size is under the limit.
 
-    With an infinite limit, that's simply the widest there is.
+    With an infinite limit, that's simply the widest there is. Returns None if
+    it takes a lot of work and nobody asked for it yet.
     """
     limit, settings = job.fit_bytes, job.settings
     # Going wider than the source only makes the file bigger, not sharper.
     widest = max(MIN_WIDTH, min(MAX_WIDTH, job.upload.info['width'] // 2 * 2))
+    # Unless asked, don't spend minutes on something the user may not want.
+    if not job.full and (settings['duration'] > AUTO_MAX_SECONDS
+                         or AUTO_MAX_BYTES < limit < math.inf):
+        measure_grid(job.upload, settings)
+        return None
     if limit == math.inf:
         job.settings = {**settings, 'width': widest}
+        if not job.full:
+            job.estimate = estimate(job, job.settings)
+            measure_grid(job.upload, settings)
+            if job.estimate and job.estimate[0] > AUTO_MAX_BYTES:
+                return None
         job.state = 'converting'
         return convert_cached(job, job.settings)
     too_big = ConversionError(
@@ -702,6 +713,9 @@ def run_job(job):
         try:
             if job.fit_bytes:
                 job.result = fit(job)
+                if not job.result:
+                    job.state = 'estimated'
+                    return
             else:
                 cached = settings_key(job.settings) in job.upload.results
                 if not cached:

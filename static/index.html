@@ -124,6 +124,29 @@
   .fit-label input.off { opacity: 0.4; }
   .fit-custom { margin-top: 10px; }
   .fit-label button { margin-left: 8px; padding: 7px 18px; }
+  .fit-label input { -moz-appearance: textfield; appearance: textfield; }
+  .fit-label input::-webkit-inner-spin-button, .fit-label input::-webkit-outer-spin-button { -webkit-appearance: none; }
+  .fit-options button.active { background: var(--accent); color: #000; }
+  .fit-options button:not(.active) { border-color: var(--border); }
+  .fit-options small { display: block; margin-top: 3px; font-size: 0.7rem; font-weight: 400; opacity: 0.75; }
+
+  .tabs { display: flex; margin: 24px 0 20px; border-bottom: 1px solid var(--border); }
+  .tabs button {
+    flex: 1;
+    padding: 12px 8px;
+    margin-bottom: -1px;
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-dim);
+    font-family: 'Space Mono', monospace;
+    font-size: 0.85rem;
+    cursor: pointer;
+  }
+  .tabs button:hover:not(:disabled) { color: var(--text); }
+  .tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+  .params-grid[hidden] { display: none; }
+  #outputCard .platform-limits-btn { margin-top: 14px; }
   .fit-label #noLimit:not(.active) { color: var(--text-dim); border-color: var(--border); }
   .fit-label #noLimit.active { background: var(--accent-dim); }
   .fit-options { display: flex; gap: 8px; margin-top: 8px; }
@@ -140,7 +163,7 @@
     transition: all 0.2s;
   }
   .fit-options button:hover:not(:disabled), .fit-label button:hover:not(:disabled) { background: var(--accent-dim); }
-  .fit-options button:disabled, .fit-label button:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
+  .fit-options button:disabled, .fit-label button:disabled, .format-btn:disabled, .tabs button:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
 
   .params-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .param-group { display: flex; flex-direction: column; gap: 6px; }
@@ -622,7 +645,7 @@
     text-align: center;
     font-size: 0.75rem;
     color: var(--text-dim);
-    margin-top: -8px;
+    margin: -4px 0 20px;
     font-family: 'Space Mono', monospace;
     letter-spacing: 0.05em;
   }
@@ -640,40 +663,6 @@
   <div id="fileName" style="font-family:'Space Mono',monospace;font-size:0.85rem;color:var(--accent);margin-top:14px;word-break:break-all;"></div>
   <div id="partTip"></div>
   <input type="file" id="fileInput" accept="video/*">
-</div>
-
-<p class="formats-note">mp4 · mov · avi · mkv · webm · wmv · flv · m4v</p>
-<br>
-
-<div class="card">
-  <h2>02 — Parameters</h2>
-  <div class="params-grid">
-
-    <div class="param-group full">
-      <label>FPS — Frames per second</label>
-      <div class="input-row">
-        <input type="range" id="fpsRange" min="1" max="50" value="10" oninput="onParamChange('fps', this.value)">
-        <div class="value-badge" id="fpsVal">10 fps</div>
-      </div>
-    </div>
-
-    <div class="param-group full">
-      <label>Width — Output width (px)</label>
-      <div class="input-row">
-        <input type="range" id="widthRange" min="120" max="960" step="2" value="480" oninput="onParamChange('width', this.value)">
-        <div class="value-badge" id="widthVal">480 px</div>
-      </div>
-    </div>
-
-    <div class="param-group full">
-      <label>Output format</label>
-      <div class="format-selector">
-        <button class="format-btn active" id="btnGif" onclick="setFormat('gif')">GIF</button>
-        <button class="format-btn" id="btnWebm" onclick="setFormat('webm')">WebM</button>
-      </div>
-    </div>
-
-  </div>
 
   <div id="trimSection">
     <div class="trim-label-row">
@@ -698,26 +687,32 @@
     </div>
     <div class="trim-total" id="trimTotal"></div>
   </div>
+</div>
 
-  <div id="sizeEstimator">
-    <div class="estimator-row">
-      <span class="estimator-label">Output size</span>
-      <div class="size-display">
-        <div class="size-bar-wrap">
-          <div class="size-bar" id="sizeBar"></div>
-        </div>
-        <div class="size-value" id="sizeValue">—</div>
-      </div>
-    </div>
-    <div class="size-note" id="sizeNote"></div>
+<p class="formats-note" id="formatsNote">mp4 · mov · avi · mkv · webm · wmv · flv · m4v</p>
+
+<div class="card" id="outputCard">
+  <h2>02 — Output</h2>
+
+  <label>Format</label>
+  <div class="format-selector">
+    <button class="format-btn active" id="btnGif" onclick="setFormat('gif')">GIF</button>
+    <button class="format-btn" id="btnWebm" onclick="setFormat('webm')">WebM</button>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="How to set the size">
+    <button role="tab" id="tabFit" aria-controls="panelFit" onclick="setMode('fit')">Fit to size</button>
+    <button role="tab" id="tabManual" aria-controls="panelManual" onclick="setMode('manual')">Manual</button>
+  </div>
+
+  <div id="panelFit" role="tabpanel" aria-labelledby="tabFit">
     <div class="fit-label">
-      Fit to <input type="number" id="limitInput" value="10" min="0.5" step="any" inputmode="decimal" aria-label="Size limit in MB" oninput="readLimit()"> MB
+      Under <input type="number" id="limitInput" value="10" min="0.5" step="any" inputmode="decimal" aria-label="Size limit in MB" oninput="onLimitInput()" onblur="onLimitBlur()"> MB
       <button id="noLimit" aria-pressed="false" onclick="toggleNoLimit()">No limit</button>
     </div>
-    <div class="fit-options" id="fitOptions" role="group" aria-label="Frame rate to fit at"></div>
+    <div class="fit-options" id="fitOptions" role="group" aria-label="Frame rate"></div>
     <div class="fit-label fit-custom">
-      or exactly <input type="number" id="customFps" value="24" min="1" max="60" step="1" inputmode="numeric" aria-label="Exact frame rate" onkeydown="if (event.key === 'Enter') fitCustomFps()"> fps
-      <button id="customFit" onclick="fitCustomFps()">Fit</button>
+      or exactly <input type="number" id="customFps" min="1" max="60" step="1" inputmode="numeric" placeholder="–" aria-label="Exact frame rate" oninput="onCustomFps()"> fps
     </div>
     <div class="size-note" id="fitNote"></div>
     <button class="platform-limits-btn" id="platformLimitsBtn" onclick="toggleSizeLimits()">
@@ -741,6 +736,37 @@
         <div class="size-limit-right"><span class="size-limit-value">200 MB</span></div>
       </div>
     </div>
+  </div>
+
+  <div id="panelManual" class="params-grid" role="tabpanel" aria-labelledby="tabManual" hidden>
+    <div class="param-group full">
+      <label>FPS — Frames per second</label>
+      <div class="input-row">
+        <input type="range" id="fpsRange" min="1" max="50" value="10" oninput="onParamChange('fps', this.value)">
+        <div class="value-badge" id="fpsVal">10 fps</div>
+      </div>
+    </div>
+
+    <div class="param-group full">
+      <label>Width — Output width (px)</label>
+      <div class="input-row">
+        <input type="range" id="widthRange" min="120" max="960" step="2" value="480" oninput="onParamChange('width', this.value)">
+        <div class="value-badge" id="widthVal">480 px</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="sizeEstimator">
+    <div class="estimator-row">
+      <span class="estimator-label">Output size</span>
+      <div class="size-display">
+        <div class="size-bar-wrap">
+          <div class="size-bar" id="sizeBar"></div>
+        </div>
+        <div class="size-value" id="sizeValue">—</div>
+      </div>
+    </div>
+    <div class="size-note" id="sizeNote"></div>
   </div>
 </div>
 
@@ -774,6 +800,7 @@
 const MB = 1e6;
 const EXTENSIONS = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', 'm4v'];
 const FIT_FPS = [10, 20, 30, 60];
+const MIN_WIDTH = 120, MAX_WIDTH = 960;
 // GIF can't play faster than 50 fps at the right speed (see MAX_FPS in app.py),
 // so there the 60 button makes 50.
 const MAX_FPS = { gif: 50, webm: 60 };
@@ -792,16 +819,19 @@ let selectedFile = null;
 let videoDuration = null;
 let sizeLimit = 10 * MB;   // Infinity for no limit
 let live = null;           // what liveBytes() works from, for this file
+let sourceWidth = 0;
 let sourceFps = 0;         // 0 until the server has told us
 let trimStart = 0;
 let trimEnd = 0;
 let activeDrag = null;
 let selectedFormat = 'gif';
+let mode = 'fit';          // 'fit' finds the width for a size, 'manual' has sliders
+let fitFps = 20;           // the preset picked in the fit tab
 
 let uploadId = null;       // the server's copy of selectedFile
 let transfer = null;       // the upload, while it's still going
 let job = null;            // latest status of the job for the current settings
-let wanted = null;         // what the user is waiting for: 'convert', 'fit' or null
+let wanted = false;        // is the user waiting for the file?
 let run = 0;               // goes up whenever older job replies stop mattering
 let settleTimer = null;
 
@@ -855,9 +885,10 @@ function setFile(file) {
   trimStart = 0;
   trimEnd = 0;
   job = null;
-  setWanted(null);
+  setWanted(false);
 
   $('browseBtn').classList.add('has-file');
+  $('formatsNote').style.display = 'none';
   $('browseBtn').textContent = '✅ ' + file.name;
   $('errorBox').style.display = 'none';
   $('trimSection').style.display = 'none';
@@ -1000,7 +1031,7 @@ function uploadFailed(message) {
   stopTransfer();
   uploadId = null;
   job = { state: 'error', error: message };
-  setWanted(null);
+  setWanted(false);
   showError(message);
 }
 
@@ -1020,7 +1051,7 @@ function settingsChanged() {
   run++;
   job = null;
   clearTimeout(settleTimer);
-  if (uploadId) settleTimer = setTimeout(startJob, SETTLE_MS);
+  settleTimer = uploadId ? setTimeout(startJob, SETTLE_MS) : null;
   render();
 }
 
@@ -1039,18 +1070,19 @@ async function fetchPatiently(url, options) {
 
 async function startJob(full = false) {
   clearTimeout(settleTimer);
+  settleTimer = null;
   if (!uploadId) return;
   const thisRun = ++run;
   const body = {
     upload: uploadId,
-    fps: $('fpsRange').value,
+    fps: chosenFps(),
     width: $('widthRange').value,
     format: selectedFormat,
     start_time: trimStart.toFixed(2),
-    full: full === true || wanted === 'convert',
+    full: full === true || wanted,
   };
   if (videoDuration) body.duration = (trimEnd - trimStart).toFixed(2);
-  if (wanted === 'fit') {
+  if (mode === 'fit') {
     if (sizeLimit === Infinity) body.fit_widest = true;
     else body.fit_bytes = Math.round(sizeLimit);
   }
@@ -1072,12 +1104,11 @@ async function startJob(full = false) {
       if (!resp.ok) throw new Error(status.error || 'Conversion failed');
       job = status;
       if (status.source && !sourceFps) {
+        const before = chosenFps();
         sourceFps = status.source.fps;
-        // A fit picked early on may turn out to be faster than the video.
-        if (wanted === 'fit' && !hasEnoughFrames(+$('fpsRange').value)) {
-          setFps(FIT_FPS.map(playable).filter(hasEnoughFrames).pop());
-          return startJob();
-        }
+        sourceWidth = status.source.width;
+        // The picked frame rate may turn out to be more than the video has.
+        if (chosenFps() !== before) return startJob();
       }
       if (status.source && !videoDuration && status.source.duration) {
         setDuration(status.source.duration);
@@ -1124,7 +1155,7 @@ function learn() {
   const bytes = job.state === 'done' ? job.bytes : job.estimate && job.estimate.mid;
   if (!bytes) return;
   live = { ...live, known: {
-    bytes, format: selectedFormat, width: job.width, fps: +$('fpsRange').value,
+    bytes, format: selectedFormat, width: job.width, fps: chosenFps(),
     start: trimStart, duration: trimEnd - trimStart,
   } };
 }
@@ -1139,30 +1170,49 @@ function gridBytes(grid, width, fps) {
   return Math.exp((a * (1 - y) + b * y) * (1 - x) + (c * (1 - y) + d * y) * x);
 }
 
-// The likely size for wherever the sliders are right now, without the server.
-function liveBytes() {
+// The likely size of this trim at any settings, without asking the server.
+function liveBytes(width, fps) {
   if (!live) return null;
   // Frames past the video's own rate are repeats, which take almost no space.
   const cap = fps => sourceFps ? Math.min(fps, sourceFps) : fps;
   const { known } = live;
   const grid = live.grid && live.grid.format === selectedFormat ? live.grid : null;
   const shape = (width, fps) => grid ? gridBytes(grid, width, cap(fps)) : width ** 1.85 * cap(fps) ** 0.65;
-  const width = +$('widthRange').value, fps = +$('fpsRange').value, duration = trimEnd - trimStart;
+  const duration = trimEnd - trimStart;
   if (known && known.format === selectedFormat) {
     return known.bytes * shape(width, fps) / shape(known.width, known.fps) * duration / known.duration;
   }
   return grid ? shape(width, fps) * duration / grid.duration : null;
 }
 
+// The likely width that fit will find. 0 if even the narrowest is too big.
+function likelyWidth(fps) {
+  const widest = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, sourceWidth || MAX_WIDTH));
+  if (sizeLimit === Infinity) return widest;
+  const aim = sizeLimit * 0.95;   // FIT_AIM in app.py
+  if (!liveBytes(widest, fps)) return null;
+  if (liveBytes(widest, fps) <= aim) return widest;
+  if (liveBytes(MIN_WIDTH, fps) > sizeLimit) return 0;
+  let low = MIN_WIDTH, high = widest;
+  while (high - low > 2) {
+    const middle = (low + high) / 2;
+    if (liveBytes(middle, fps) > aim) high = middle; else low = middle;
+  }
+  return Math.round(low);
+}
+
 function jobEnded() {
   if (job.state === 'done') {
-    if (wanted === 'fit') setWidth(job.width);
+    if (mode === 'fit') {   // so Manual starts from here
+      setWidth(job.width);
+      setFps(chosenFps());
+    }
     if (wanted) return fetchResult();
-  } else if (job.state === 'estimated' && wanted === 'convert') {
+  } else if (job.state === 'estimated' && wanted) {
     return startJob(true);
   } else if (wanted) {
     if (job.error) showError(job.error);
-    setWanted(null);
+    setWanted(false);
   }
   render();
 }
@@ -1170,23 +1220,55 @@ function jobEnded() {
 function convert() {
   if (!selectedFile) return;
   if (wanted) return cancelWanted();
-  want('convert');
+  want();
 }
 
-function fitToLimit(fps) {
-  if (!selectedFile || wanted || !(sizeLimit === Infinity || readLimit())) return;
-  setFps(playable(fps));
-  want('fit');
+// The frame rate to use: the slider's, or in the fit tab the exact one or preset,
+// as far as the video has that many frames.
+function chosenFps() {
+  if (mode === 'manual') return +$('fpsRange').value;
+  const exact = Math.round($('customFps').value);
+  if (exact >= 1) {
+    return Math.min(playable(exact), hasEnoughFrames(playable(exact)) ? Infinity : Math.max(1, Math.round(sourceFps)));
+  }
+  const possible = FIT_FPS.filter(fps => hasEnoughFrames(playable(fps)));
+  return playable(possible.includes(fitFps) ? fitFps : possible.pop());
 }
 
-function fitCustomFps() {
+function pickFps(fps) {
+  fitFps = fps;
+  $('customFps').value = '';
+  settingsChanged();
+}
+
+function onCustomFps() {
   const input = $('customFps');
-  const fps = Math.round(input.value);
-  const valid = fps >= 1 && fps <= +input.max && hasEnoughFrames(playable(fps));
-  input.classList.toggle('invalid', !valid);
-  if (valid) fitToLimit(fps);
-  else if (sourceFps && fps <= +input.max && fps >= 1) showError(`Your video is only ${Math.round(sourceFps)} fps`);
-  else showError(`Pick 1 to ${input.max} fps`);
+  input.classList.toggle('invalid', input.value !== '' && !(input.value >= 1 && input.value <= +input.max));
+  settingsChanged();
+}
+
+function setMode(to) {
+  if (mode === to) return;
+  mode = to;
+  renderMode();
+  settingsChanged();
+  render();
+}
+
+function renderMode() {
+  for (const [name, tab, panel] of [['fit', 'tabFit', 'panelFit'], ['manual', 'tabManual', 'panelManual']]) {
+    $(tab).setAttribute('aria-selected', mode === name);
+    $(panel).hidden = mode !== name;
+  }
+}
+
+function onLimitInput() {
+  if (readLimit()) settingsChanged();
+}
+
+function onLimitBlur() {   // don't leave something unusable in the box
+  if (sizeLimit !== Infinity && !readLimit()) $('limitInput').value = sizeLimit / MB;
+  $('limitInput').classList.remove('invalid');
 }
 
 const playable = fps => Math.min(fps, MAX_FPS[selectedFormat]);
@@ -1197,6 +1279,7 @@ function toggleNoLimit() {
     $('limitInput').value = 10;
     readLimit();
   }
+  settingsChanged();
   render();
 }
 
@@ -1220,23 +1303,23 @@ function hasEnoughFrames(fps) {
   return !sourceFps || fps === FIT_FPS[0] || fps * 0.9 <= sourceFps;
 }
 
-function want(what) {
+function want() {
   $('errorBox').style.display = 'none';
-  setWanted(what);
+  setWanted(true);
   if (!uploadId) {
     if (!transfer) uploadFile();   // the last attempt failed
     return;                        // it starts by itself once the upload has begun
   }
   // A background job for these settings may be running or finished already.
-  if (what === 'convert' && job && job.state === 'done') fetchResult();
-  else if (what === 'fit' || !job || ['estimated', 'error', 'cancelled'].includes(job.state)) startJob();
+  if (job && job.state === 'done') fetchResult();
+  else if (!job || ['estimated', 'error', 'cancelled'].includes(job.state)) startJob();
 }
 
 function cancelWanted() {
   run++;
   if (job && job.id) fetch(`/jobs/${job.id}/cancel`, { method: 'POST' }).catch(() => {});
   if (job) job = { state: 'cancelled', estimate: job.estimate };
-  setWanted(null);
+  setWanted(false);
 }
 
 async function fetchResult() {
@@ -1255,27 +1338,27 @@ async function fetchResult() {
       url: URL.createObjectURL(blob),
       name: selectedFile.name.replace(/\.[^.]*$/, '') + '.' + selectedFormat,
       bytes: blob.size,
-      fps: $('fpsRange').value,
+      fps: chosenFps(),
       width: done.width,
       format: selectedFormat,
     };
-    setWanted(null);
+    setWanted(false);
     renderHistory();
     showResult();
   } catch (err) {
     if (thisRun !== run) return;
-    setWanted(null);
+    setWanted(false);
     showError('Download failed: ' + err.message);
   }
 }
 
 // Settings are locked while the user waits, so a stray touch can't throw away
 // a long conversion.
-function setWanted(what) {
-  wanted = what;
-  document.querySelectorAll('.params-grid input, .params-grid button, .trim-inputs input, #limitInput, #noLimit, #customFps')
-    .forEach(el => { el.disabled = !!what; });
-  $('trimSection').classList.toggle('locked', !!what);
+function setWanted(waiting) {
+  wanted = waiting;
+  document.querySelectorAll('#outputCard input, #outputCard button:not(#platformLimitsBtn), .trim-inputs input')
+    .forEach(el => { el.disabled = waiting; });
+  $('trimSection').classList.toggle('locked', waiting);
   render();
 }
 
@@ -1296,8 +1379,8 @@ function setFormat(fmt) {
 function buildFitOptions() {
   $('fitOptions').replaceChildren(...FIT_FPS.map(fps => {
     const button = document.createElement('button');
-    button.textContent = fps + ' fps';
-    button.onclick = () => fitToLimit(fps);
+    button.append(fps + ' fps', document.createElement('small'));
+    button.onclick = () => pickFps(fps);
     return button;
   }));
 }
@@ -1458,7 +1541,11 @@ function renderUpload() {
 function renderSize() {
   const exact = job && job.state === 'done';
   const guess = job && job.estimate;
-  const quick = !exact && !guess && !(job && job.state === 'error') && wanted !== 'fit' && liveBytes();
+  const fitting = mode === 'fit';
+  const fps = chosenFps();
+  const width = fitting ? exact ? job.width : likelyWidth(fps) : +$('widthRange').value;
+  const quick = !exact && !guess && !(job && ['error', 'waiting'].includes(job.state) && !live) &&
+    !(job && job.state === 'error') && width && liveBytes(width, fps);
   let low, high, text, note;
 
   if (exact) {
@@ -1466,6 +1553,7 @@ function renderSize() {
     text = formatSize(job.bytes);
     note = sizeLimit === Infinity ? '✓ Exact size'
       : low <= sizeLimit ? `✓ Exact size. Fits under ${limitLabel()}` : `✗ Exact size. Over ${limitLabel()}`;
+    if (fitting) note += `, at ${job.width}px wide`;
   } else if (guess) {
     low = guess.low;
     high = guess.high;
@@ -1473,8 +1561,15 @@ function renderSize() {
       ? `${(low / MB).toFixed(low < 10 * MB ? 1 : 0)}–${(high / MB).toFixed(high < 10 * MB ? 1 : 0)} MB`
       : '~' + formatSize(guess.mid);
     note = verdict(low, high);
-    if (['preparing', 'converting'].includes(job.state) && wanted !== 'fit') note += '. Getting the exact size...';
+    if (['preparing', 'converting'].includes(job.state)) note += '. Getting the exact size...';
     else if (job.state === 'estimated') note += '. Estimated from samples';
+  } else if (quick && fitting) {
+    low = high = Math.min(quick, sizeLimit);
+    text = '~' + formatSize(quick);
+    note = `About ${width}px wide. ` + (!job || job.state === 'cancelled' || job.state === 'estimated'
+      ? 'Convert finds the exact fit' : job.state === 'waiting' ? `Uploading ${percentHere(job.missing)}`
+      : 'Finding the exact fit...');
+    if (!job && settleTimer && uploadId) note = `About ${width}px wide. Finding the exact fit...`;
   } else if (quick) {
     // Another part of the video can be much busier or calmer than the last one.
     const { known } = live;
@@ -1486,8 +1581,11 @@ function renderSize() {
   } else {
     text = '—';
     if (job && job.state === 'waiting') note = `Uploading ${percentHere(job.missing)}. The size shows up right after`;
-    else if (job && job.state === 'error') note = 'Size unavailable: ' + job.error;
+    else if (job && job.state === 'error') note = fitting ? job.error : 'Size unavailable: ' + job.error;
     else if (job && job.state === 'cancelled') note = 'Cancelled';
+    else if (fitting && width === 0) note = `✗ Too big even at ${MIN_WIDTH}px wide. Trim it shorter or lower the FPS`;
+    else if (job && job.state === 'estimated') note = 'Convert finds the exact fit';
+    else if (!selectedFile) note = '';
     else note = 'Measuring your clip...';
   }
 
@@ -1519,15 +1617,24 @@ function renderButtons() {
   $('noLimit').setAttribute('aria-pressed', noLimit);
   $('limitInput').classList.toggle('off', noLimit);
   if (noLimit) $('limitInput').classList.remove('invalid');
+  const exactFps = $('customFps').value !== '';
   document.querySelectorAll('#fitOptions button').forEach((button, i) => {
-    button.disabled = !selectedFile || !!wanted || !hasEnoughFrames(playable(FIT_FPS[i]));
+    const fps = playable(FIT_FPS[i]);
+    const possible = hasEnoughFrames(fps);
+    const picked = !exactFps && fps === chosenFps();
+    button.disabled = wanted || !possible;
+    if (mode === 'fit') button.classList.toggle('active', picked);
+    button.setAttribute('aria-pressed', picked);
+    const width = selectedFile && possible ? likelyWidth(fps) : null;
+    button.querySelector('small').textContent = picked && ready && mode === 'fit' ? job.width + 'px'
+      : width ? `${noLimit ? '' : '~'}${width}px` : width === 0 ? 'too big' : '\u00a0';
   });
-  $('customFit').disabled = !selectedFile || !!wanted;
+  const tooFast = !FIT_FPS.map(playable).every(hasEnoughFrames) ||
+    (exactFps && !hasEnoughFrames(playable(+$('customFps').value)));
   $('fitNote').textContent = [
     noLimit ? 'Makes the widest version, whatever its size'
       : 'Finds the widest version that fits. More fps is smoother but narrower',
-    !FIT_FPS.map(playable).every(hasEnoughFrames)
-      ? `Your video is ${Math.round(sourceFps)} fps, so faster options are off`
+    tooFast ? `Your video is ${Math.round(sourceFps)} fps, so it can't go faster`
       : selectedFormat === 'gif' ? "GIFs can't play faster than 50 fps, so 60 gives you 50" : '',
   ].filter(Boolean).join('. ');
 
@@ -1543,7 +1650,7 @@ function renderButtons() {
     else if (job.state === 'sampling') label = 'Measuring your clip...';
     else if (job.state === 'preparing') label = `Preparing your clip... ${Math.round(progress * 100)}%`;
     else if (job.state === 'done') label = 'Downloading...';
-    else if (wanted === 'fit' && job.attempt) label = `Trying ${job.width}px wide (attempt ${job.attempt})...`;
+    else if (mode === 'fit' && job.attempt) label = `Trying ${job.width}px wide (attempt ${job.attempt})...`;
     else label = `Converting... ${Math.round(progress * 100)}%`;
   }
   $('progressBar').style.width = progress * 100 + '%';
@@ -1606,6 +1713,7 @@ function showError(msg) {
 }
 
 buildFitOptions();
+renderMode();
 render();
 </script>
 </body>
