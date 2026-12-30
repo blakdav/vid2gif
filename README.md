@@ -13,7 +13,7 @@ A self-hosted web app for converting video clips to GIFs. Built with Flask and F
 - **Fit to a size limit** (10 MB unless you change it, or no limit) at 10, 20, 30 or 60 fps (50 for GIF), or any exact frame rate. Each choice shows about how wide the result would be. Finds the largest width that fits under the limit at that frame rate. Rates above the video's own are turned off. GIF stops at 50 because players slow down anything faster
 - High quality GIF output using FFmpeg 2-pass palette generation, or WebM with sound
 - Inline preview with one-click download. On phones, Share sends the file straight to Messages, Discord and so on. Browsers only allow that over HTTPS, so put the app behind a reverse proxy with a certificate
-- Sequential conversions without page refresh, with a history of previous conversions in the session
+- Sequential conversions without page refresh, with a list of everything made in the session. Click one to view it again and compare
 - Mobile friendly; supports video capture and gallery selection from mobile browsers
 
 ## Usage

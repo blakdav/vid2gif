@@ -650,30 +650,39 @@
     margin-bottom: 4px;
   }
 
+  #historyItems { display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto; }
+
   .history-item {
     display: flex;
     align-items: center;
-    gap: 10px;
+    flex-shrink: 0;
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 8px 12px;
+    padding-right: 12px;
+    transition: border-color 0.2s;
   }
+  .history-item:hover { border-color: var(--accent-mid); }
+  .history-item.active { border-color: var(--accent); background: var(--accent-dim); }
 
-  .hi-name {
-    font-family: 'Space Mono', monospace;
-    font-size: 0.75rem;
-    color: var(--text);
+  .hi-view {
     flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .hi-meta {
+    min-width: 0;
+    padding: 10px 12px;
+    background: none;
+    border: none;
+    text-align: left;
     font-family: 'Space Mono', monospace;
+    cursor: pointer;
+  }
+  .hi-meta { font-size: 0.75rem; color: var(--text); }
+  .active .hi-meta { color: var(--accent); }
+  .hi-name {
+    margin-top: 3px;
     font-size: 0.68rem;
     color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
@@ -850,7 +859,7 @@
   </div>
   <div class="size-note" id="shareNote" hidden>To share straight to Messages or Discord, open this page over HTTPS</div>
   <div class="history-list" id="historyList" style="display:none">
-    <div class="history-label">Previous conversions</div>
+    <div class="history-label">Made so far. Click one to view it</div>
     <div id="historyItems"></div>
   </div>
 </div>
@@ -900,8 +909,8 @@ let wanted = false;        // is the user waiting for the file?
 let run = 0;               // goes up whenever older job replies stop mattering
 let settleTimer = null;
 
-let currentResult = null;
-let conversionHistory = [];
+let results = [];          // everything made since the page was opened, newest first
+let currentResult = null;  // the one on show, which Share and Download use
 
 // --- Choosing a file ---------------------------------------------------------
 
@@ -1513,6 +1522,15 @@ function cancelWanted() {
 async function fetchResult() {
   const thisRun = run;
   const done = job;
+  const made = {
+    file: selectedFile, format: selectedFormat, width: done.width, fps: chosenFps(),
+    start: trimStart, end: trimEnd,
+  };
+  const same = results.find(old => Object.keys(made).every(key => old[key] === made[key]));
+  if (same) {
+    setWanted(false);
+    return showResult(same);
+  }
   $('progressLabel').textContent = 'Downloading...';
   try {
     const resp = await fetch(`/jobs/${done.id}/result`);
@@ -1521,19 +1539,16 @@ async function fetchResult() {
     if (!resp.ok) throw new Error(`server error ${resp.status}`);
     const blob = await resp.blob();
     if (thisRun !== run) return;
-    if (currentResult) conversionHistory.unshift(currentResult);
-    currentResult = {
+    const result = {
+      ...made,
       url: URL.createObjectURL(blob),
       name: selectedFile.name.replace(/\.[^.]*$/, '') + '.' + selectedFormat,
       blob,
       bytes: blob.size,
-      fps: chosenFps(),
-      width: done.width,
-      format: selectedFormat,
     };
+    results.unshift(result);
     setWanted(false);
-    renderHistory();
-    showResult();
+    showResult(result);
   } catch (err) {
     if (thisRun !== run) return;
     setWanted(false);
@@ -1861,7 +1876,9 @@ function renderButtons() {
   $('progressLabel').textContent = label;
 }
 
-function showResult() {
+function showResult(result) {
+  currentResult = result;
+  renderHistory();
   const { url, format, bytes, fps, width } = currentResult;
   const img = $('gifPreview');
   const vid = $('videoPreview');
@@ -1878,29 +1895,46 @@ function showResult() {
   `;
   showSharing();
   $('resultCard').style.display = 'block';
-  $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // From the list, only scroll if the picture is out of view.
+  const { top } = $('resultCard').getBoundingClientRect();
+  if (!$('historyList').contains(document.activeElement) || top < 0) {
+    $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 
 function renderHistory() {
-  if (!conversionHistory.length) return;
-  $('historyList').style.display = 'block';
-  $('historyItems').replaceChildren(...conversionHistory.map(item => {
-    const row = document.createElement('div');
-    row.className = 'history-item';
-    const name = document.createElement('div');
-    name.className = 'hi-name';
-    name.textContent = item.name;
-    const meta = document.createElement('div');
-    meta.className = 'hi-meta';
-    meta.textContent = `${item.fps} fps · ${item.width}px · ${formatSize(item.bytes)} · ${item.format.toUpperCase()}`;
-    const link = document.createElement('a');
-    link.className = 'hi-dl';
-    link.href = item.url;
-    link.download = item.name;
-    link.textContent = '↓';
-    row.append(name, meta, link);
-    return row;
-  }));
+  $('historyList').style.display = results.length > 1 ? 'flex' : 'none';
+  // Keep the rows that exist, so the one just clicked stays focused.
+  const list = $('historyItems');
+  while (list.children.length < results.length) list.prepend(historyRow(results[results.length - list.children.length - 1]));
+  results.forEach((item, i) => {
+    const row = list.children[i];
+    row.classList.toggle('active', item === currentResult);
+    row.firstChild.setAttribute('aria-pressed', item === currentResult);
+  });
+}
+
+function historyRow(item) {
+  const row = document.createElement('div');
+  row.className = 'history-item';
+  const view = document.createElement('button');
+  view.className = 'hi-view';
+  view.onclick = () => { if (item !== currentResult) showResult(item); };
+  const meta = document.createElement('div');
+  meta.className = 'hi-meta';
+  meta.textContent = `${item.fps} fps · ${item.width}px · ${formatSize(item.bytes)} · ${item.format.toUpperCase()}`;
+  const name = document.createElement('div');
+  name.className = 'hi-name';
+  name.textContent = `${formatTime(item.start)}–${formatTime(item.end)} · ${item.name}`;
+  view.append(meta, name);
+  const link = document.createElement('a');
+  link.className = 'hi-dl';
+  link.href = item.url;
+  link.download = item.name;
+  link.textContent = '↓';
+  link.setAttribute('aria-label', 'Download ' + item.name);
+  row.append(view, link);
+  return row;
 }
 
 function resultFile() {
