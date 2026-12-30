@@ -34,7 +34,7 @@ MIN_WIDTH, MAX_WIDTH = 120, 960
 # the fastest that plays at the right speed.
 MAX_FPS = {'gif': 50, 'webm': 60}
 UPLOAD_TTL = 60 * 60          # delete an upload this long after its last use
-FFMPEG_TIMEOUT = 300          # seconds, per FFmpeg run
+FFMPEG_TIMEOUT = 30 * 60      # seconds, per FFmpeg run
 KEEP_RESULTS = 6              # finished conversions kept per upload
 MAX_CONVERSIONS = 2           # FFmpeg pipelines running at once
 
@@ -635,10 +635,17 @@ def next_width(tries, aim, power=1.85):
 
 
 def fit(job):
-    """Find the largest width whose real, converted size is under the limit."""
+    """Find the largest width whose real, converted size is under the limit.
+
+    With an infinite limit, that's simply the widest there is.
+    """
     limit, settings = job.fit_bytes, job.settings
     # Going wider than the source only makes the file bigger, not sharper.
     widest = max(MIN_WIDTH, min(MAX_WIDTH, job.upload.info['width'] // 2 * 2))
+    if limit == math.inf:
+        job.settings = {**settings, 'width': widest}
+        job.state = 'converting'
+        return convert_cached(job, job.settings)
     too_big = ConversionError(
         f"Can't get this under {limit / 1e6:g} MB, even at {MIN_WIDTH}px wide. "
         'Trim it shorter or lower the FPS.')
@@ -890,6 +897,8 @@ def start_job():
         try:
             settings = read_settings(form, upload.info)
             fit_bytes = int(form['fit_bytes']) if form.get('fit_bytes') else None
+            if form.get('fit_widest'):
+                fit_bytes = math.inf
             if fit_bytes is not None and fit_bytes < 100_000:
                 raise ValueError('limit too small')
         except (ValueError, TypeError, OverflowError):

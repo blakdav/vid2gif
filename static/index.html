@@ -121,11 +121,14 @@
   .fit-label input:focus { border-color: var(--accent); }
   .fit-label input.invalid { border-color: var(--error); color: var(--error); }
   .fit-label input:disabled { opacity: 0.4; }
+  .fit-label input.off { opacity: 0.4; }
   .fit-custom { margin-top: 10px; }
-  .fit-custom button { margin-left: 8px; padding: 7px 18px; }
+  .fit-label button { margin-left: 8px; padding: 7px 18px; }
+  .fit-label #noLimit:not(.active) { color: var(--text-dim); border-color: var(--border); }
+  .fit-label #noLimit.active { background: var(--accent-dim); }
   .fit-options { display: flex; gap: 8px; margin-top: 8px; }
   .fit-options button { flex: 1; padding: 12px 4px; }
-  .fit-options button, .fit-custom button {
+  .fit-options button, .fit-label button {
     background: transparent;
     color: var(--accent);
     border: 1px solid var(--accent);
@@ -136,8 +139,8 @@
     cursor: pointer;
     transition: all 0.2s;
   }
-  .fit-options button:hover:not(:disabled), .fit-custom button:hover:not(:disabled) { background: var(--accent-dim); }
-  .fit-options button:disabled, .fit-custom button:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
+  .fit-options button:hover:not(:disabled), .fit-label button:hover:not(:disabled) { background: var(--accent-dim); }
+  .fit-options button:disabled, .fit-label button:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
 
   .params-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .param-group { display: flex; flex-direction: column; gap: 6px; }
@@ -708,11 +711,12 @@
     </div>
     <div class="size-note" id="sizeNote"></div>
     <div class="fit-label">
-      Fit to <input type="number" id="limitInput" value="10" min="0.5" max="500" step="any" inputmode="decimal" aria-label="Size limit in MB" oninput="readLimit()"> MB at
+      Fit to <input type="number" id="limitInput" value="10" min="0.5" step="any" inputmode="decimal" aria-label="Size limit in MB" oninput="readLimit()"> MB
+      <button id="noLimit" aria-pressed="false" onclick="toggleNoLimit()">No limit</button>
     </div>
     <div class="fit-options" id="fitOptions" role="group" aria-label="Frame rate to fit at"></div>
     <div class="fit-label fit-custom">
-      or exactly <input type="number" id="customFps" value="24" min="1" max="50" step="1" inputmode="numeric" aria-label="Exact frame rate" onkeydown="if (event.key === 'Enter') fitCustomFps()"> fps
+      or exactly <input type="number" id="customFps" value="24" min="1" max="60" step="1" inputmode="numeric" aria-label="Exact frame rate" onkeydown="if (event.key === 'Enter') fitCustomFps()"> fps
       <button id="customFit" onclick="fitCustomFps()">Fit</button>
     </div>
     <div class="size-note" id="fitNote"></div>
@@ -769,8 +773,10 @@
 <script>
 const MB = 1e6;
 const EXTENSIONS = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', 'm4v'];
-// GIF can't play faster than 50 fps at the right speed (see MAX_FPS in app.py).
-const FIT_FPS = { gif: [10, 20, 30, 50], webm: [10, 20, 30, 60] };
+const FIT_FPS = [10, 20, 30, 60];
+// GIF can't play faster than 50 fps at the right speed (see MAX_FPS in app.py),
+// so there the 60 button makes 50.
+const MAX_FPS = { gif: 50, webm: 60 };
 const SETTLE_MS = 500;   // wait this long after the last change before measuring
 const POLL_MS = 400;
 const SENDING_AT_ONCE = 3;
@@ -784,7 +790,7 @@ const $ = id => document.getElementById(id);
 
 let selectedFile = null;
 let videoDuration = null;
-let sizeLimit = 10 * MB;
+let sizeLimit = 10 * MB;   // Infinity for no limit
 let live = null;           // what liveBytes() works from, for this file
 let sourceFps = 0;         // 0 until the server has told us
 let trimStart = 0;
@@ -1044,7 +1050,10 @@ async function startJob(full = false) {
     full: full === true || wanted === 'convert',
   };
   if (videoDuration) body.duration = (trimEnd - trimStart).toFixed(2);
-  if (wanted === 'fit') body.fit_bytes = Math.round(sizeLimit);
+  if (wanted === 'fit') {
+    if (sizeLimit === Infinity) body.fit_widest = true;
+    else body.fit_bytes = Math.round(sizeLimit);
+  }
   job = { state: 'queued', progress: 0 };
   render();
 
@@ -1066,7 +1075,7 @@ async function startJob(full = false) {
         sourceFps = status.source.fps;
         // A fit picked early on may turn out to be faster than the video.
         if (wanted === 'fit' && !hasEnoughFrames(+$('fpsRange').value)) {
-          setFps(FIT_FPS[selectedFormat].filter(hasEnoughFrames).pop());
+          setFps(FIT_FPS.map(playable).filter(hasEnoughFrames).pop());
           return startJob();
         }
       }
@@ -1165,25 +1174,36 @@ function convert() {
 }
 
 function fitToLimit(fps) {
-  if (!selectedFile || wanted || !readLimit()) return;
-  setFps(fps);
+  if (!selectedFile || wanted || !(sizeLimit === Infinity || readLimit())) return;
+  setFps(playable(fps));
   want('fit');
 }
 
 function fitCustomFps() {
   const input = $('customFps');
   const fps = Math.round(input.value);
-  const valid = fps >= 1 && fps <= +input.max && hasEnoughFrames(fps);
+  const valid = fps >= 1 && fps <= +input.max && hasEnoughFrames(playable(fps));
   input.classList.toggle('invalid', !valid);
   if (valid) fitToLimit(fps);
   else if (sourceFps && fps <= +input.max && fps >= 1) showError(`Your video is only ${Math.round(sourceFps)} fps`);
   else showError(`Pick 1 to ${input.max} fps`);
 }
 
+const playable = fps => Math.min(fps, MAX_FPS[selectedFormat]);
+
+function toggleNoLimit() {
+  if (sizeLimit !== Infinity) sizeLimit = Infinity;
+  else if (!readLimit()) {
+    $('limitInput').value = 10;
+    readLimit();
+  }
+  render();
+}
+
 function readLimit() {
   const input = $('limitInput');
   const megabytes = parseFloat(input.value);
-  const valid = megabytes >= 0.5 && megabytes <= 500;
+  const valid = megabytes >= 0.5 && isFinite(megabytes);
   input.classList.toggle('invalid', !valid);
   if (valid) sizeLimit = megabytes * MB;
   render();
@@ -1197,7 +1217,7 @@ function limitLabel() {
 // Going past the video's own frame rate only repeats frames. The slack is for
 // rates like 29.97, and phone videos that average a bit under their setting.
 function hasEnoughFrames(fps) {
-  return !sourceFps || fps === FIT_FPS[selectedFormat][0] || fps * 0.9 <= sourceFps;
+  return !sourceFps || fps === FIT_FPS[0] || fps * 0.9 <= sourceFps;
 }
 
 function want(what) {
@@ -1253,7 +1273,7 @@ async function fetchResult() {
 // a long conversion.
 function setWanted(what) {
   wanted = what;
-  document.querySelectorAll('.params-grid input, .params-grid button, .trim-inputs input, #limitInput, #customFps')
+  document.querySelectorAll('.params-grid input, .params-grid button, .trim-inputs input, #limitInput, #noLimit, #customFps')
     .forEach(el => { el.disabled = !!what; });
   $('trimSection').classList.toggle('locked', !!what);
   render();
@@ -1265,18 +1285,16 @@ function setFormat(fmt) {
   selectedFormat = fmt;
   $('btnGif').classList.toggle('active', fmt === 'gif');
   $('btnWebm').classList.toggle('active', fmt === 'webm');
-  buildFitOptions();
-  const fastest = Math.max(...FIT_FPS[fmt]);
-  $('customFps').max = fastest;
+  const fastest = MAX_FPS[fmt];
   $('fpsRange').max = fastest;
   setFps(Math.min($('fpsRange').value, fastest));
   settingsChanged();
 }
 
-// Built once per format, not on every render: replacing a button while it's
+// Built once, not on every render: replacing a button while it's
 // being pressed would lose the click.
 function buildFitOptions() {
-  $('fitOptions').replaceChildren(...FIT_FPS[selectedFormat].map(fps => {
+  $('fitOptions').replaceChildren(...FIT_FPS.map(fps => {
     const button = document.createElement('button');
     button.textContent = fps + ' fps';
     button.onclick = () => fitToLimit(fps);
@@ -1446,7 +1464,8 @@ function renderSize() {
   if (exact) {
     low = high = job.bytes;
     text = formatSize(job.bytes);
-    note = low <= sizeLimit ? `✓ Exact size. Fits under ${limitLabel()}` : `✗ Exact size. Over ${limitLabel()}`;
+    note = sizeLimit === Infinity ? '✓ Exact size'
+      : low <= sizeLimit ? `✓ Exact size. Fits under ${limitLabel()}` : `✗ Exact size. Over ${limitLabel()}`;
   } else if (guess) {
     low = guess.low;
     high = guess.high;
@@ -1481,6 +1500,7 @@ function renderSize() {
 }
 
 function verdict(low, high) {
+  if (sizeLimit === Infinity) return 'No size limit';
   if (high <= sizeLimit) return `✓ Should fit under ${limitLabel()}`;
   if (low <= sizeLimit) return `⚠ Might go over ${limitLabel()}`;
   return `✗ Will be over ${limitLabel()}`;
@@ -1494,14 +1514,22 @@ function renderButtons() {
     : wanted ? 'Cancel'
     : ready ? `Get ${selectedFormat === 'gif' ? 'GIF' : 'WebM'} (${formatSize(job.bytes)}) →`
     : 'Convert →';
-  const options = FIT_FPS[selectedFormat];
+  const noLimit = sizeLimit === Infinity;
+  $('noLimit').classList.toggle('active', noLimit);
+  $('noLimit').setAttribute('aria-pressed', noLimit);
+  $('limitInput').classList.toggle('off', noLimit);
+  if (noLimit) $('limitInput').classList.remove('invalid');
   document.querySelectorAll('#fitOptions button').forEach((button, i) => {
-    button.disabled = !selectedFile || !!wanted || !hasEnoughFrames(options[i]);
+    button.disabled = !selectedFile || !!wanted || !hasEnoughFrames(playable(FIT_FPS[i]));
   });
   $('customFit').disabled = !selectedFile || !!wanted;
-  $('fitNote').textContent = options.every(hasEnoughFrames)
-    ? 'Finds the widest version that fits. More fps is smoother but narrower'
-    : `Finds the widest version that fits. Your video is ${Math.round(sourceFps)} fps, so faster options are off`;
+  $('fitNote').textContent = [
+    noLimit ? 'Makes the widest version, whatever its size'
+      : 'Finds the widest version that fits. More fps is smoother but narrower',
+    !FIT_FPS.map(playable).every(hasEnoughFrames)
+      ? `Your video is ${Math.round(sourceFps)} fps, so faster options are off`
+      : selectedFormat === 'gif' ? "GIFs can't play faster than 50 fps, so 60 gives you 50" : '',
+  ].filter(Boolean).join('. ');
 
   $('progressWrap').style.display = wanted ? 'flex' : 'none';
   if (!wanted) return;
