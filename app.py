@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from flask import Flask, jsonify, make_response, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
@@ -42,6 +43,13 @@ MAX_CONVERSIONS = 2           # FFmpeg pipelines running at once
 AUTO_MAX_SECONDS = 60
 AUTO_MAX_BYTES = 60_000_000
 
+# Clips up to this long get a working copy (see make_copy). Longer ones would
+# take up a lot of disk space.
+COPY_MAX_SECONDS = 60
+PIECE_SECONDS = 0.75              # what gets sampled to estimate a size
+GRID_WIDTHS = (240, 480)          # see measure_grid
+PARALLEL = max(1, min(4, os.cpu_count() or 1))
+
 CHUNK = 4 * 1024 * 1024
 # These hold an index of where each moment is stored, so part of a file is usable.
 PARTIAL_EXTENSIONS = {'mp4', 'mov', 'm4v'}
@@ -50,10 +58,17 @@ PARTIAL_EXTENSIONS = {'mp4', 'mov', 'm4v'}
 FIT_LOW, FIT_AIM, FIT_HIGH = 0.90, 0.95, 0.99
 FIT_ATTEMPTS = 6
 
-SCALE = 'fps={fps},scale={width}:-1:flags=lanczos'
+# By default FFmpeg's scaler rounds roughly, which shifts colors a little.
+LANCZOS = 'flags=lanczos+accurate_rnd+full_chroma_int'
+SCALE = 'fps={fps},scale={width}:-1:' + LANCZOS
+# For the copies and pieces that conversions work from.
+SHRINK = f"scale='min({MAX_WIDTH},iw)':-2:{LANCZOS}"
+LOSSLESS = ['-fps_mode', 'passthrough', '-pix_fmt', 'yuv444p',
+            '-c:v', 'libx264', '-qp', '0', '-preset', 'ultrafast']
 PALETTEGEN = 'palettegen=stats_mode=diff'
 PALETTEUSE = 'paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle'
-VP9 = ['-c:v', 'libvpx-vp9', '-crf', '30', '-b:v', '0', '-row-mt', '1']
+# yuv420p because Safari and phones can't play the alternatives.
+VP9 = ['-pix_fmt', 'yuv420p', '-c:v', 'libvpx-vp9', '-crf', '30', '-b:v', '0', '-row-mt', '1']
 OPUS_BITRATE = 128_000
 
 uploads = {}
@@ -83,6 +98,7 @@ class Upload:
         self.estimates = {}   # settings key -> (low, mid, high) bytes
         self.results = {}     # settings key -> (path, bytes), oldest first
         self.job = None
+        self.tasks = {}       # kind -> Task, see shared()
 
     def missing(self, start=0, end=None):
         """The chunks not here yet, out of those holding bytes start to end."""
@@ -92,29 +108,48 @@ class Upload:
                     if n in self.waiting_for]
 
 
-class Job:
-    def __init__(self, upload, settings, full=False, fit_bytes=None):
+class Task:
+    """Work that runs FFmpeg and can be cancelled."""
+
+    def __init__(self, upload):
         self.id = uuid.uuid4().hex
-        self.upload, self.settings = upload, settings
-        self.full, self.fit_bytes = full, fit_bytes
-        self.state = 'queued'
+        self.upload = upload
         self.progress = 0.0
-        self.attempt = 0
-        self.estimate = None
-        self.result = None    # (path, bytes)
-        self.error = None
         self.cancelled = False
-        self.proc = None
+        self.error = None
+        self.procs = set()
 
     def cancel(self):
         with lock:
             self.cancelled = True
-            if self.proc:
-                self.proc.kill()
+            for proc in self.procs:
+                proc.kill()
 
     def check(self):
         if self.cancelled:
             raise Cancelled()
+
+
+class SharedTask(Task):
+    """Work on an upload whose result several jobs use."""
+
+    def __init__(self, upload, key):
+        super().__init__(upload)
+        self.key = key
+        self.folder = os.path.join(upload.folder, self.id)
+        self.finished = threading.Event()
+        self.value = None
+
+
+class Job(Task):
+    def __init__(self, upload, settings, full=False, fit_bytes=None):
+        super().__init__(upload)
+        self.settings = settings
+        self.full, self.fit_bytes = full, fit_bytes
+        self.state = 'queued'
+        self.attempt = 0
+        self.estimate = None
+        self.result = None    # (path, bytes)
 
     def status(self):
         out = {'id': self.id, 'state': self.state, 'progress': round(self.progress, 3),
@@ -122,6 +157,9 @@ class Job:
                'source': self.upload.info}
         if self.estimate:
             out['estimate'] = dict(zip(('low', 'mid', 'high'), map(round, self.estimate)))
+        grid = self.upload.tasks.get('grid')
+        if grid and grid.value and grid.key == grid_key(self.settings):
+            out['grid'] = grid.value
         if self.result:
             out['bytes'] = self.result[1]
         return out
@@ -134,8 +172,9 @@ def run_ffmpeg(job, args, seconds=None, span=(0, 0)):
     cmd = ['ffmpeg', '-y', '-nostdin', '-v', 'error', '-progress', 'pipe:1', *map(str, args)]
     with lock:
         job.check()
-        job.proc = proc = subprocess.Popen(
+        proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+        job.procs.add(proc)
     timed_out = threading.Event()
     timer = threading.Timer(FFMPEG_TIMEOUT, lambda: (timed_out.set(), proc.kill()))
     timer.start()
@@ -152,7 +191,7 @@ def run_ffmpeg(job, args, seconds=None, span=(0, 0)):
     finally:
         timer.cancel()
         with lock:
-            job.proc = None
+            job.procs.discard(proc)
     job.check()
     if timed_out.is_set():
         raise ConversionError(f'Conversion timed out ({FFMPEG_TIMEOUT}s limit)')
@@ -293,93 +332,259 @@ def missing_for(upload, settings):
 
 # --- Converting ----------------------------------------------------------------
 
-def encode(job, settings, output, span=(0, 1)):
-    """Convert the clip for real. Returns the size in bytes."""
-    clip = ['-ss', settings['start'], '-t', settings['duration'], '-i', job.upload.path]
-    scale = SCALE.format(**settings)
-    seconds, (begin, end) = settings['duration'], span
-    if settings['format'] == 'gif':
-        palette = os.path.join(job.upload.folder, f'{job.id}_palette.png')
-        middle = begin + (end - begin) * 0.4
+def shared(upload, kind, key, work):
+    """Start work whose result later jobs can use too, or join it if it's running.
+
+    It outlives the job that started it: moving a slider replaces the job, but
+    the trim is still the same. Only different work of its kind cancels it.
+    """
+    with lock:
+        task = upload.tasks.get(kind)
+        if task and task.key == key and not task.error and not task.cancelled:
+            return task
+        if task:
+            drop_task(task)
+        if upload.id not in uploads:
+            raise Cancelled()
+        task = upload.tasks[kind] = SharedTask(upload, key)
+
+    def run():
         try:
-            run_ffmpeg(job, [*clip, '-vf', f'{scale},{PALETTEGEN}', palette])
-            job.progress = middle
-            run_ffmpeg(job, [*clip, '-i', palette,
+            os.mkdir(task.folder)   # fails if the upload was just deleted, as it should
+            task.value = work(task)
+        except Cancelled:   # maybe through other work this one was waiting for
+            task.cancelled = True
+        except Exception as e:
+            if not task.cancelled and not isinstance(e, ConversionError):
+                app.logger.exception('Shared work failed')
+            task.error = str(e) or 'Conversion failed'
+        finally:
+            if task.cancelled:
+                shutil.rmtree(task.folder, ignore_errors=True)
+            task.finished.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    return task
+
+
+def drop_task(task):
+    task.cancel()
+    shutil.rmtree(task.folder, ignore_errors=True)
+
+
+def wait_for(job, task, show_progress=False):
+    while not task.finished.wait(0.05):
+        job.check()
+        if show_progress:
+            job.progress = task.progress
+    job.check()
+    if task.cancelled:
+        raise Cancelled()
+    if task.error:
+        raise ConversionError(task.error)
+    return task.value
+
+
+def trim_of(settings):
+    return settings['start'], settings['duration']
+
+
+def working_copy(upload, settings):
+    """A small lossless copy of the trimmed clip, at most MAX_WIDTH wide.
+
+    Decoding the original is by far the slowest part for 4K video. This way it
+    happens once per trim, instead of twice per conversion.
+    """
+    start, duration = trim_of(settings)
+
+    def make(task):
+        path = os.path.join(task.folder, 'copy.mkv')
+        rate = 'fps=60,' if upload.info['fps'] > 61 else ''
+        run_ffmpeg(task, ['-ss', start, '-t', duration, '-i', upload.path, '-map', '0:v:0',
+                          '-vf', rate + SHRINK, *LOSSLESS, path],
+                   duration, (0, 1))
+        return path
+
+    return shared(upload, 'copy', (start, duration), make)
+
+
+def encode(job, settings, output):
+    """Convert the clip for real. Returns the size in bytes."""
+    original = ['-ss', settings['start'], '-t', settings['duration'], '-i', job.upload.path]
+    video = original
+    if settings['duration'] <= COPY_MAX_SECONDS and settings['width'] <= MAX_WIDTH:
+        task = working_copy(job.upload, settings)
+        if not task.finished.is_set():
+            job.state = 'preparing'
+        video = ['-i', wait_for(job, task, show_progress=True)]
+        job.state, job.progress = 'converting', 0
+    scale, seconds = SCALE.format(**settings), settings['duration']
+    if settings['format'] == 'gif':
+        palette = os.path.join(job.upload.folder, f'{uuid.uuid4().hex}.png')
+        try:
+            # The first pass reports no progress of its own.
+            run_ffmpeg(job, [*video, '-vf', f'{scale},{PALETTEGEN}', palette])
+            job.progress = 0.4
+            run_ffmpeg(job, [*video, '-i', palette,
                              '-lavfi', f'{scale} [x]; [x][1:v] {PALETTEUSE}', output],
-                       seconds, (middle, end))
+                       seconds, (0.4, 1))
         finally:
             remove(palette)
     else:
-        run_ffmpeg(job, [*clip, '-vf', scale, *VP9, '-c:a', 'libopus', '-b:a', OPUS_BITRATE,
-                         output], seconds, span)
+        # The working copy has no sound, so that comes from the original.
+        run_ffmpeg(job, [*video, *original, '-map', '0:v:0', '-map', '1:a:0?', '-vf', scale,
+                         *VP9, '-c:a', 'libopus', '-b:a', OPUS_BITRATE, output], seconds, (0, 1))
     return os.path.getsize(output)
 
 
-def sample(job, settings):
-    """Estimate the output size by converting short pieces spread over the clip.
+# --- Estimating ----------------------------------------------------------------
 
-    Most frames store only what changed since the previous one, while the first
-    frame of a piece is stored whole. So the two are measured separately: one
-    whole frame, plus the average change times the number of frames.
+def sample_pieces(upload, settings):
+    """Short pieces spread over the clip, small and lossless."""
+    start, duration = trim_of(settings)
+    count = max(1, min(4 if duration <= 15 else 8, int(duration * 0.6 / PIECE_SECONDS)))
+    length = min(PIECE_SECONDS, duration)
+    offsets = [(i + 0.5) * duration / count - length / 2 for i in range(count)]
 
-    Returns (low, mid, high) bytes, or None if converting it all is as cheap.
+    def make(task):
+        def cut(i):
+            path = os.path.join(task.folder, f'{i}.mkv')
+            run_ffmpeg(task, ['-ss', f'{start + offsets[i]:.3f}', '-t', length + 0.1,
+                              '-i', upload.path, '-map', '0:v:0',
+                              '-vf', SHRINK, *LOSSLESS, path])
+            return path
+
+        with ThreadPoolExecutor(PARALLEL) as pool:
+            return list(pool.map(cut, range(count)))
+
+    return shared(upload, 'pieces', (start, duration), make)
+
+
+def measure(task, pieces, settings):
+    """Convert the pieces. Returns the size of a whole frame, and for each piece
+    the average size of the frames after it, which only store what changed.
     """
-    duration, fps = settings['duration'], settings['fps']
-    pieces = 4 if duration <= 15 else 8
-    frames = max(3, math.ceil(fps * 0.5))
-    if pieces * frames / fps > duration * 0.6:
+    fps, seconds = settings['fps'], min(PIECE_SECONDS, settings['duration'])
+    frames = int(seconds * fps + 0.01)
+    if frames < 3:
         return None
-
-    folder = os.path.join(job.upload.folder, f'{job.id}_sample')
-    os.makedirs(folder)
+    folder = os.path.join(task.upload.folder, uuid.uuid4().hex)
+    os.mkdir(folder)
     try:
-        # One piece at a time: opening a 4K video eight times over at once
-        # takes gigabytes of memory.
-        names = []
-        for i in range(pieces):
-            start = settings['start'] + (i + 0.5) * duration / pieces - frames / fps / 2
-            name = f'{i}.mkv'
-            run_ffmpeg(job, ['-ss', f'{start:.3f}', '-t', (frames + 1) / fps, '-i', job.upload.path,
-                             '-an', '-vf', SCALE.format(**settings), '-frames:v', frames,
-                             '-c:v', 'ffv1', '-pix_fmt', 'bgr0', os.path.join(folder, name)])
-            names.append(name)
-        listing = os.path.join(folder, 'list.txt')
-        with open(listing, 'w') as f:
-            f.writelines(f"file '{n}'\n" for n in names)
-        joined = ['-f', 'concat', '-i', listing]
+        inputs = [arg for piece in pieces for arg in ('-i', piece)]
+        graph = ''.join(
+            f'[{i}:v]{SCALE.format(**settings)},setsar=1,trim=end_frame={frames},'
+            f'setpts=N/{fps}/TB[v{i}];' for i in range(len(pieces)))
+        graph += ''.join(f'[v{i}]' for i in range(len(pieces))) + f'concat=n={len(pieces)}'
         output = os.path.join(folder, 'sample.' + settings['format'])
         if settings['format'] == 'gif':
             palette = os.path.join(folder, 'palette.png')
-            run_ffmpeg(job, [*joined, '-vf', PALETTEGEN, palette])
-            run_ffmpeg(job, [*joined, '-i', palette, '-lavfi', PALETTEUSE, output])
+            run_ffmpeg(task, [*inputs, '-filter_complex', f'{graph},{PALETTEGEN}', palette])
+            run_ffmpeg(task, [*inputs, '-i', palette, '-filter_complex',
+                              f'{graph}[x];[x][{len(pieces)}:v]{PALETTEUSE}', output])
         else:
-            run_ffmpeg(job, [*joined, *VP9, '-pix_fmt', 'yuv420p', output])
+            run_ffmpeg(task, [*inputs, '-filter_complex', graph, *VP9, output])
         packets = subprocess.run(
             ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=size',
              '-of', 'csv=p=0', output], capture_output=True, text=True, timeout=60).stdout
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-
     sizes = [int(n) for n in re.findall(r'\d+', packets)]
     groups = [sizes[i:i + frames] for i in range(0, len(sizes), frames)]
     groups = [g for g in groups if len(g) > 1]
     if not groups:
         return None
-    whole = statistics.mean(g[0] for g in groups)
-    changes = [statistics.mean(g[1:]) for g in groups]
+    return statistics.mean(g[0] for g in groups), [statistics.mean(g[1:]) for g in groups]
+
+
+def total_bytes(settings, whole, change):
+    return whole + change * max(0, round(settings['duration'] * settings['fps']) - 1)
+
+
+def sound_bytes(waiting, settings):
+    """The size of the sound, which only WebM has. Quiet clips take far less."""
+    upload = waiting.upload
+    if settings['format'] != 'webm' or not upload.info['audio']:
+        return 0
+    start, duration = trim_of(settings)
+    seconds = min(duration, 60)
+
+    def make(task):
+        path = os.path.join(task.folder, 'sound.webm')
+        run_ffmpeg(task, ['-ss', start, '-t', seconds, '-i', upload.path, '-map', '0:a:0',
+                          '-c:a', 'libopus', '-b:a', OPUS_BITRATE, path])
+        return os.path.getsize(path) * duration / seconds
+
+    return wait_for(waiting, shared(upload, 'sound', (start, duration), make))
+
+
+def sample(job, settings):
+    """Estimate the output size. Returns (low, mid, high) bytes, or None."""
+    pieces = wait_for(job, sample_pieces(job.upload, settings))
+    measured = measure(job, pieces, settings)
+    if not measured:
+        # Too few frames per piece at this FPS, so work it out from the grid.
+        grid = wait_for(job, measure_grid(job.upload, settings))
+        mid = grid_bytes(grid, settings) if grid else 0
+        return (mid * 0.6, mid, mid * 1.4) if mid else None
+    whole, changes = measured
     change = statistics.mean(changes)
-    mid = whole + change * (round(duration * fps) - 1)
     # The more the pieces differ from each other, the less certain the total.
-    spread = 0
+    # Fewer pieces say less about the rest, so they get a wider range.
+    spread = 0.3 if len(changes) == 1 else 0
     if len(changes) > 1 and change:
-        # Fewer pieces say less about the rest, so they get a wider range.
         doubt = 2.4 if len(changes) <= 4 else 1.9
         spread = doubt * statistics.stdev(changes) / math.sqrt(len(changes)) / change
     margin = min(0.6, max(0.12 if settings['format'] == 'gif' else 0.5, spread))
-    audio = 0
-    if settings['format'] == 'webm' and job.upload.info['audio']:
-        audio = OPUS_BITRATE / 8 * duration
-    return mid * (1 - margin) + audio, mid + audio, mid * (1 + margin) + audio
+    sound = sound_bytes(job, settings)
+    return tuple(total_bytes(settings, whole * m, change * m) + sound
+                 for m in (1 - margin, 1, 1 + margin))
+
+
+def grid_key(settings):
+    return (*trim_of(settings), settings['format'])
+
+
+def measure_grid(upload, settings):
+    """Estimate this clip at two widths and two frame rates.
+
+    How size grows with either one differs a lot between videos. From these four
+    points the page can tell the size at any setting right away, while a slider
+    is still moving.
+    """
+    fastest = max(12, min(30, round(upload.info['fps'] or 30)))
+    rates = (max(4, round(fastest / 3)), fastest)
+
+    def make(task):
+        # Only how the sizes compare matters here, so half the pieces will do.
+        pieces = wait_for(task, sample_pieces(upload, settings))[::2]
+        sound = sound_bytes(task, settings)
+
+        def corner(at):
+            point = {**settings, 'width': at[0], 'fps': at[1]}
+            measured = measure(task, pieces, point)
+            if not measured:
+                return None
+            return round(total_bytes(point, measured[0], statistics.mean(measured[1])) + sound)
+
+        corners = [(w, f) for w in GRID_WIDTHS for f in rates]
+        with ThreadPoolExecutor(PARALLEL) as pool:
+            sizes = list(pool.map(corner, corners))
+        if not all(sizes):
+            return None
+        return {'widths': GRID_WIDTHS, 'rates': rates, 'bytes': [sizes[:2], sizes[2:]],
+                'duration': settings['duration'], 'format': settings['format']}
+
+    return shared(upload, 'grid', grid_key(settings), make)
+
+
+def grid_bytes(grid, settings):
+    """Read a size off the grid. The page has the same formula, gridBytes()."""
+    (w0, w1), (f0, f1) = grid['widths'], grid['rates']
+    x = math.log(settings['width'] / w0) / math.log(w1 / w0)
+    y = math.log(settings['fps'] / f0) / math.log(f1 / f0)
+    (a, b), (c, d) = [[math.log(size) for size in row] for row in grid['bytes']]
+    return math.exp((a * (1 - y) + b * y) * (1 - x) + (c * (1 - y) + d * y) * x)
 
 
 # --- Jobs --------------------------------------------------------------------
@@ -395,7 +600,7 @@ def estimate(job, settings):
     return job.upload.estimates[key]
 
 
-def convert_cached(job, settings, span=(0, 1)):
+def convert_cached(job, settings):
     """Convert, or reuse an earlier conversion with the same settings."""
     upload, key = job.upload, settings_key(settings)
     with lock:
@@ -405,7 +610,7 @@ def convert_cached(job, settings, span=(0, 1)):
             return found
     output = os.path.join(upload.folder, f"{uuid.uuid4().hex}.{settings['format']}")
     try:
-        found = (output, encode(job, settings, output, span))
+        found = (output, encode(job, settings, output))
     except BaseException:
         remove(output)
         raise
@@ -416,10 +621,12 @@ def convert_cached(job, settings, span=(0, 1)):
     return found
 
 
-def next_width(tries, aim):
-    """Pick a width to try next, from {width: bytes} measured so far."""
+def next_width(tries, aim, power=1.85):
+    """Pick a width to try next, from {width: bytes} measured so far.
+
+    `power` says how size grows with width: 2 would be with the pixel count.
+    """
     width, size = min(tries.items(), key=lambda t: abs(math.log(t[1] / aim)))
-    power = 1.85   # size grows a little slower than the pixel count
     others = [t for t in tries.items() if t[0] != width]
     if others:
         w, s = min(others, key=lambda t: abs(math.log(t[1] / aim)))
@@ -442,8 +649,14 @@ def fit(job):
     width = even(settings['width'])
     job.state = 'sampling'
     guess = estimate(job, {**settings, 'width': width})
+    grid = wait_for(job, measure_grid(job.upload, settings))
+    power = 1.85
+    if grid:
+        narrow, wide = (grid_bytes(grid, {**settings, 'width': w}) for w in GRID_WIDTHS)
+        power = min(2.5, max(1.0, math.log(wide / narrow)
+                             / math.log(GRID_WIDTHS[1] / GRID_WIDTHS[0])))
     if guess:
-        wanted = next_width({width: guess[1]}, limit * FIT_AIM)
+        wanted = next_width({width: guess[1]}, limit * FIT_AIM, power)
         if wanted < MIN_WIDTH * 0.5:   # hopeless, so don't spend minutes proving it
             raise too_big
         width = even(wanted)
@@ -467,7 +680,7 @@ def fit(job):
         under = best[0] if best else MIN_WIDTH - 2
         if over - under <= 2:
             break
-        width = min(over - 2, max(under + 2, even(next_width(tries, limit * FIT_AIM))))
+        width = min(over - 2, max(under + 2, even(next_width(tries, limit * FIT_AIM, power))))
     if not best:
         raise too_big
     job.settings = {**settings, 'width': best[0]}
@@ -490,8 +703,10 @@ def run_job(job):
                     if not job.full and (
                             job.settings['duration'] > AUTO_MAX_SECONDS
                             or (job.estimate and job.estimate[0] > AUTO_MAX_BYTES)):
+                        measure_grid(job.upload, job.settings)
                         job.state = 'estimated'
                         return
+                measure_grid(job.upload, job.settings)   # for the page; no need to wait
                 job.state = 'converting'
                 job.result = convert_cached(job, job.settings)
             job.progress = 1
@@ -553,6 +768,8 @@ def delete_upload(uid):
         for job in [j for j in jobs.values() if j.upload is upload]:
             job.cancel()
             del jobs[job.id]
+        for task in upload.tasks.values():
+            task.cancel()
     shutil.rmtree(upload.folder, ignore_errors=True)
 
 

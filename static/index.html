@@ -105,10 +105,27 @@
     text-transform: uppercase;
     color: var(--text-dim);
   }
+  .fit-label input {
+    width: 72px;
+    margin: 0 4px;
+    padding: 6px 4px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--accent);
+    font-family: inherit;
+    font-size: 1rem;   /* iPhones zoom in on anything smaller */
+    text-align: center;
+    outline: none;
+  }
+  .fit-label input:focus { border-color: var(--accent); }
+  .fit-label input.invalid { border-color: var(--error); color: var(--error); }
+  .fit-label input:disabled { opacity: 0.4; }
+  .fit-custom { margin-top: 10px; }
+  .fit-custom button { margin-left: 8px; padding: 7px 18px; }
   .fit-options { display: flex; gap: 8px; margin-top: 8px; }
-  .fit-options button {
-    flex: 1;
-    padding: 12px 4px;
+  .fit-options button { flex: 1; padding: 12px 4px; }
+  .fit-options button, .fit-custom button {
     background: transparent;
     color: var(--accent);
     border: 1px solid var(--accent);
@@ -119,8 +136,8 @@
     cursor: pointer;
     transition: all 0.2s;
   }
-  .fit-options button:hover:not(:disabled) { background: var(--accent-dim); }
-  .fit-options button:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
+  .fit-options button:hover:not(:disabled), .fit-custom button:hover:not(:disabled) { background: var(--accent-dim); }
+  .fit-options button:disabled, .fit-custom button:disabled, .params-grid :disabled, #trimSection.locked { opacity: 0.4; cursor: not-allowed; }
 
   .params-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .param-group { display: flex; flex-direction: column; gap: 6px; }
@@ -690,8 +707,14 @@
       </div>
     </div>
     <div class="size-note" id="sizeNote"></div>
-    <div class="fit-label" id="fitLabel">Fit to 10 MB at</div>
-    <div class="fit-options" id="fitOptions" role="group" aria-labelledby="fitLabel"></div>
+    <div class="fit-label">
+      Fit to <input type="number" id="limitInput" value="10" min="0.5" max="500" step="any" inputmode="decimal" aria-label="Size limit in MB" oninput="readLimit()"> MB at
+    </div>
+    <div class="fit-options" id="fitOptions" role="group" aria-label="Frame rate to fit at"></div>
+    <div class="fit-label fit-custom">
+      or exactly <input type="number" id="customFps" value="24" min="1" max="50" step="1" inputmode="numeric" aria-label="Exact frame rate" onkeydown="if (event.key === 'Enter') fitCustomFps()"> fps
+      <button id="customFit" onclick="fitCustomFps()">Fit</button>
+    </div>
     <div class="size-note" id="fitNote"></div>
     <button class="platform-limits-btn" id="platformLimitsBtn" onclick="toggleSizeLimits()">
       <span id="platformLimitsArrow">▶</span> Platform file size limits
@@ -745,7 +768,6 @@
 
 <script>
 const MB = 1e6;
-const SIZE_LIMIT = 10 * MB;
 const EXTENSIONS = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', 'm4v'];
 // GIF can't play faster than 50 fps at the right speed (see MAX_FPS in app.py).
 const FIT_FPS = { gif: [10, 20, 30, 50], webm: [10, 20, 30, 60] };
@@ -762,6 +784,8 @@ const $ = id => document.getElementById(id);
 
 let selectedFile = null;
 let videoDuration = null;
+let sizeLimit = 10 * MB;
+let live = null;           // what liveBytes() works from, for this file
 let sourceFps = 0;         // 0 until the server has told us
 let trimStart = 0;
 let trimEnd = 0;
@@ -821,6 +845,7 @@ function setFile(file) {
   selectedFile = file;
   videoDuration = null;
   sourceFps = 0;
+  live = null;
   trimStart = 0;
   trimEnd = 0;
   job = null;
@@ -1019,7 +1044,7 @@ async function startJob(full = false) {
     full: full === true || wanted === 'convert',
   };
   if (videoDuration) body.duration = (trimEnd - trimStart).toFixed(2);
-  if (wanted === 'fit') body.fit_bytes = SIZE_LIMIT;
+  if (wanted === 'fit') body.fit_bytes = Math.round(sizeLimit);
   job = { state: 'queued', progress: 0 };
   render();
 
@@ -1050,7 +1075,12 @@ async function startJob(full = false) {
         if (thisRun !== run) return;
       }
       if (job.state === 'waiting') return sendFirst(job.missing);
-      if (['done', 'estimated', 'error', 'cancelled'].includes(job.state)) return jobEnded();
+      learn();
+      const ended = ['done', 'estimated', 'error', 'cancelled'].includes(job.state);
+      if (ended) {
+        if (!job.grid && !job.error) awaitGrid(job.id);
+        return jobEnded();
+      }
       render();
       await new Promise(resolve => setTimeout(resolve, POLL_MS));
       if (thisRun !== run) return;
@@ -1061,6 +1091,58 @@ async function startJob(full = false) {
     job = { state: 'error', error: err.message };
     jobEnded();
   }
+}
+
+// The grid for live sizes can take a moment longer than the job itself.
+async function awaitGrid(jobId) {
+  const file = selectedFile;
+  for (let i = 0; i < 25; i++) {
+    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    const resp = await fetch('/jobs/' + jobId).catch(() => null);
+    if (!resp || !resp.ok || file !== selectedFile) return;
+    const { grid } = await resp.json();
+    if (file !== selectedFile) return;
+    if (grid) {
+      live = { ...live, grid };
+      return render();
+    }
+  }
+}
+
+// Remember what the server measured, to size other settings from.
+function learn() {
+  if (job.grid) live = { ...live, grid: job.grid };
+  const bytes = job.state === 'done' ? job.bytes : job.estimate && job.estimate.mid;
+  if (!bytes) return;
+  live = { ...live, known: {
+    bytes, format: selectedFormat, width: job.width, fps: +$('fpsRange').value,
+    start: trimStart, duration: trimEnd - trimStart,
+  } };
+}
+
+// The size at any width and frame rate, read off the four sizes in the grid.
+// Same formula as grid_bytes() in app.py.
+function gridBytes(grid, width, fps) {
+  const [w0, w1] = grid.widths, [f0, f1] = grid.rates;
+  const x = Math.log(width / w0) / Math.log(w1 / w0);
+  const y = Math.log(fps / f0) / Math.log(f1 / f0);
+  const [[a, b], [c, d]] = grid.bytes.map(row => row.map(Math.log));
+  return Math.exp((a * (1 - y) + b * y) * (1 - x) + (c * (1 - y) + d * y) * x);
+}
+
+// The likely size for wherever the sliders are right now, without the server.
+function liveBytes() {
+  if (!live) return null;
+  // Frames past the video's own rate are repeats, which take almost no space.
+  const cap = fps => sourceFps ? Math.min(fps, sourceFps) : fps;
+  const { known } = live;
+  const grid = live.grid && live.grid.format === selectedFormat ? live.grid : null;
+  const shape = (width, fps) => grid ? gridBytes(grid, width, cap(fps)) : width ** 1.85 * cap(fps) ** 0.65;
+  const width = +$('widthRange').value, fps = +$('fpsRange').value, duration = trimEnd - trimStart;
+  if (known && known.format === selectedFormat) {
+    return known.bytes * shape(width, fps) / shape(known.width, known.fps) * duration / known.duration;
+  }
+  return grid ? shape(width, fps) * duration / grid.duration : null;
 }
 
 function jobEnded() {
@@ -1083,9 +1165,33 @@ function convert() {
 }
 
 function fitToLimit(fps) {
-  if (!selectedFile || wanted) return;
+  if (!selectedFile || wanted || !readLimit()) return;
   setFps(fps);
   want('fit');
+}
+
+function fitCustomFps() {
+  const input = $('customFps');
+  const fps = Math.round(input.value);
+  const valid = fps >= 1 && fps <= +input.max && hasEnoughFrames(fps);
+  input.classList.toggle('invalid', !valid);
+  if (valid) fitToLimit(fps);
+  else if (sourceFps && fps <= +input.max && fps >= 1) showError(`Your video is only ${Math.round(sourceFps)} fps`);
+  else showError(`Pick 1 to ${input.max} fps`);
+}
+
+function readLimit() {
+  const input = $('limitInput');
+  const megabytes = parseFloat(input.value);
+  const valid = megabytes >= 0.5 && megabytes <= 500;
+  input.classList.toggle('invalid', !valid);
+  if (valid) sizeLimit = megabytes * MB;
+  render();
+  return valid;
+}
+
+function limitLabel() {
+  return +(sizeLimit / MB).toFixed(2) + ' MB';
 }
 
 // Going past the video's own frame rate only repeats frames. The slack is for
@@ -1147,7 +1253,7 @@ async function fetchResult() {
 // a long conversion.
 function setWanted(what) {
   wanted = what;
-  document.querySelectorAll('.params-grid input, .params-grid button, .trim-inputs input')
+  document.querySelectorAll('.params-grid input, .params-grid button, .trim-inputs input, #limitInput, #customFps')
     .forEach(el => { el.disabled = !!what; });
   $('trimSection').classList.toggle('locked', !!what);
   render();
@@ -1161,6 +1267,7 @@ function setFormat(fmt) {
   $('btnWebm').classList.toggle('active', fmt === 'webm');
   buildFitOptions();
   const fastest = Math.max(...FIT_FPS[fmt]);
+  $('customFps').max = fastest;
   $('fpsRange').max = fastest;
   setFps(Math.min($('fpsRange').value, fastest));
   settingsChanged();
@@ -1333,23 +1440,30 @@ function renderUpload() {
 function renderSize() {
   const exact = job && job.state === 'done';
   const guess = job && job.estimate;
+  const quick = !exact && !guess && !(job && job.state === 'error') && wanted !== 'fit' && liveBytes();
   let low, high, text, note;
 
   if (exact) {
     low = high = job.bytes;
     text = formatSize(job.bytes);
-    note = low <= SIZE_LIMIT ? '✓ Exact size. Fits under 10 MB' : '✗ Exact size. Over 10 MB';
+    note = low <= sizeLimit ? `✓ Exact size. Fits under ${limitLabel()}` : `✗ Exact size. Over ${limitLabel()}`;
   } else if (guess) {
     low = guess.low;
     high = guess.high;
     text = low >= MB
       ? `${(low / MB).toFixed(low < 10 * MB ? 1 : 0)}–${(high / MB).toFixed(high < 10 * MB ? 1 : 0)} MB`
       : '~' + formatSize(guess.mid);
-    if (high <= SIZE_LIMIT) note = '✓ Should fit under 10 MB';
-    else if (low <= SIZE_LIMIT) note = '⚠ Might go over 10 MB';
-    else note = '✗ Will be over 10 MB';
-    if (job.state === 'converting' && wanted !== 'fit') note += '. Getting the exact size...';
+    note = verdict(low, high);
+    if (['preparing', 'converting'].includes(job.state) && wanted !== 'fit') note += '. Getting the exact size...';
     else if (job.state === 'estimated') note += '. Estimated from samples';
+  } else if (quick) {
+    // Another part of the video can be much busier or calmer than the last one.
+    const { known } = live;
+    const sameTrim = known && known.start === trimStart && known.duration === trimEnd - trimStart;
+    low = quick * (sameTrim ? 0.88 : 0.6);
+    high = quick * (sameTrim ? 1.12 : 1.6);
+    text = '~' + formatSize(quick);
+    note = verdict(low, high) + (sameTrim ? '. Live estimate' : '. Rough until the new trim is measured');
   } else {
     text = '—';
     if (job && job.state === 'waiting') note = `Uploading ${percentHere(job.missing)}. The size shows up right after`;
@@ -1358,12 +1472,18 @@ function renderSize() {
     else note = 'Measuring your clip...';
   }
 
-  const color = low === undefined ? '' : high <= SIZE_LIMIT ? 'green' : low <= SIZE_LIMIT ? 'yellow' : 'red';
+  const color = low === undefined ? '' : high <= sizeLimit ? 'green' : low <= sizeLimit ? 'yellow' : 'red';
   $('sizeValue').textContent = text;
   $('sizeValue').className = 'size-value ' + color;
   $('sizeBar').className = 'size-bar ' + color;
-  $('sizeBar').style.width = low === undefined ? '0%' : Math.min((low + high) / 2 / (4 * SIZE_LIMIT) * 100, 100) + '%';
+  $('sizeBar').style.width = low === undefined ? '0%' : Math.min((low + high) / 2 / (2 * sizeLimit) * 100, 100) + '%';
   $('sizeNote').textContent = note;
+}
+
+function verdict(low, high) {
+  if (high <= sizeLimit) return `✓ Should fit under ${limitLabel()}`;
+  if (low <= sizeLimit) return `⚠ Might go over ${limitLabel()}`;
+  return `✗ Will be over ${limitLabel()}`;
 }
 
 function renderButtons() {
@@ -1378,6 +1498,7 @@ function renderButtons() {
   document.querySelectorAll('#fitOptions button').forEach((button, i) => {
     button.disabled = !selectedFile || !!wanted || !hasEnoughFrames(options[i]);
   });
+  $('customFit').disabled = !selectedFile || !!wanted;
   $('fitNote').textContent = options.every(hasEnoughFrames)
     ? 'Finds the widest version that fits. More fps is smoother but narrower'
     : `Finds the widest version that fits. Your video is ${Math.round(sourceFps)} fps, so faster options are off`;
@@ -1392,6 +1513,7 @@ function renderButtons() {
     progress = job.progress || 0;
     if (job.state === 'queued') label = 'Waiting for the server...';
     else if (job.state === 'sampling') label = 'Measuring your clip...';
+    else if (job.state === 'preparing') label = `Preparing your clip... ${Math.round(progress * 100)}%`;
     else if (job.state === 'done') label = 'Downloading...';
     else if (wanted === 'fit' && job.attempt) label = `Trying ${job.width}px wide (attempt ${job.attempt})...`;
     else label = `Converting... ${Math.round(progress * 100)}%`;
