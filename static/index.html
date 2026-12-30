@@ -36,6 +36,44 @@
 
   header { text-align: center; margin-bottom: 40px; }
 
+  .changelog {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    z-index: 10;
+    font-family: 'Space Mono', monospace;
+    font-size: 0.72rem;
+  }
+  .changelog summary {
+    width: fit-content;
+    margin-left: auto;
+    padding: 4px 12px;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    background: var(--bg);
+    color: var(--text-dim);
+    list-style: none;
+    cursor: pointer;
+  }
+  .changelog summary::-webkit-details-marker { display: none; }
+  .changelog summary:hover, .changelog[open] summary { border-color: var(--accent); color: var(--accent); }
+  .changelog ol {
+    width: min(320px, calc(100vw - 32px));
+    max-height: 60vh;
+    margin: 8px 0 0;
+    padding: 6px 16px;
+    overflow-y: auto;
+    list-style: none;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  }
+  .changelog li { display: grid; grid-template-columns: 2.4em 1fr auto; gap: 10px; padding: 8px 0; line-height: 1.5; }
+  .changelog li + li { border-top: 1px solid var(--border); }
+  .changelog b { color: var(--accent); }
+  .changelog time { color: var(--text-dim); }
+
   header h1 {
     font-family: 'Space Mono', monospace;
     font-size: 2.4rem;
@@ -321,6 +359,9 @@
     pointer-events: none;
   }
   .playing .trim-playhead { display: block; }
+  #trimOff, .playing #trimTotal { display: none; }
+  .playing #trimOff { display: block; }
+  .playing .trim-inputs { opacity: 0.4; }
   .playing .trim-slider-wrap, .playing .trim-handle, .playing .trim-handle:hover { cursor: ew-resize; }
   .playing .trim-handle, .playing .trim-handle:hover {
     background: #6a6a6e;
@@ -585,25 +626,31 @@
     border-radius: 8px;
     overflow: hidden;
     background: #000;
-    text-align: center;
+    display: flex;
+    align-items: center;
     margin-bottom: 16px;
     border: 1px solid var(--border);
   }
 
+  /* All at the same size whatever their width in pixels, so switching between
+     results moves nothing and shows how sharp each one is. */
   .result-preview img, .result-preview video {
-    max-width: 100%;
-    max-height: 300px;
     display: block;
-    margin: 0 auto;
+    width: 100%;
+    max-height: 300px;
+    object-fit: contain;
   }
 
-  .result-meta { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .result-meta { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+  @media (max-width: 560px) { .result-meta { grid-template-columns: 1fr 1fr; } }
 
   .meta-chip {
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 20px;
-    padding: 4px 12px;
+    padding: 4px 8px;
+    text-align: center;
+    white-space: nowrap;
     font-family: 'Space Mono', monospace;
     font-size: 0.72rem;
     color: var(--text-dim);
@@ -675,6 +722,8 @@
     font-family: 'Space Mono', monospace;
     cursor: pointer;
   }
+  .hi-view:focus-visible { outline: none; }
+  .history-item:has(.hi-view:focus-visible) { box-shadow: 0 0 0 1px var(--accent); }
   .hi-meta { font-size: 0.75rem; color: var(--text); }
   .active .hi-meta { color: var(--accent); }
   .hi-name {
@@ -716,6 +765,11 @@
   <h1>vid2gif</h1>
 </header>
 
+<details class="changelog" id="changelog">
+  <summary aria-label="What's new"></summary>
+  <ol></ol>
+</details>
+
 <div class="card">
   <h2>01 — Input</h2>
   <button id="browseBtn" onclick="document.getElementById('fileInput').click()"><span class="for-mouse">Drop a video here, or click to browse</span><span class="for-touch">Browse for video</span></button>
@@ -754,6 +808,7 @@
       </div>
     </div>
     <div class="trim-total" id="trimTotal"></div>
+    <div class="trim-total" id="trimOff">Trimming is off during playback</div>
   </div>
 </div>
 
@@ -849,7 +904,7 @@
   <h2>04 — Result</h2>
   <div class="result-preview" id="resultPreview">
     <img id="gifPreview" src="" alt="Preview" style="display:none;">
-    <video id="videoPreview" controls loop autoplay style="display:none; max-width:100%; max-height:300px; margin:0 auto;"></video>
+    <video id="videoPreview" controls loop autoplay style="display:none;"></video>
   </div>
   <div class="result-meta" id="resultMeta"></div>
   <div class="result-actions">
@@ -908,6 +963,24 @@ let job = null;            // latest status of the job for the current settings
 let wanted = false;        // is the user waiting for the file?
 let run = 0;               // goes up whenever older job replies stop mattering
 let settleTimer = null;
+
+// Newest first. Every update adds a line here: a new version and a few words.
+// The first one is the version the page shows.
+const CHANGELOG = [
+  ['2.9', 'Dec 29', 'Trim locks during playback. Steady result preview. Changelog'],
+  ['2.8', 'Dec 29', 'Click past conversions to view them'],
+  ['2.7', 'Dec 29', 'Scrub during playback'],
+  ['2.6', 'Dec 29', 'Trim preview. Share button'],
+  ['2.5', 'Dec 29', 'Fit to size and Manual tabs'],
+  ['2.4', 'Dec 29', 'No size limit option'],
+  ['2.3', 'Dec 29', 'Live sizes. Custom limit and fps'],
+  ['2.2', 'Dec 29', 'Trimmed part uploads first'],
+  ['2.1', 'Dec 29', 'Frame rate presets'],
+  ['2.0', 'Dec 29', 'Real sizes, not guesses. Fit to 10 MB'],
+  ['1.2', 'Mar 24', 'WebM output'],
+  ['1.1', 'Mar 21', 'Works on iPhone'],
+  ['1.0', 'Mar 20', 'First version'],
+];
 
 let results = [];          // everything made since the page was opened, newest first
 let currentResult = null;  // the one on show, which Share and Download use
@@ -1011,10 +1084,15 @@ function useStills(on) {
   if (on && videoDuration) showStill();
 }
 
+function lockTrimInputs() {
+  document.querySelectorAll('.trim-inputs input').forEach(el => { el.disabled = wanted || playing; });
+}
+
 function setPlaying(on) {
   playing = on;
   $('trimSection').classList.toggle('playing', on);
-  $('playClip').textContent = on ? '❚❚ Pause' : '▶ Play';
+  $('playClip').textContent = on ? '■ Stop' : '▶ Play';
+  lockTrimInputs();
 }
 
 // Show the frame at some moment.
@@ -1049,7 +1127,8 @@ function togglePlay() {
 function play() {
   const vid = $('trimVideo');
   vid.currentTime = playhead;
-  vid.play().catch(() => setPlaying(!vid.paused));
+  // An AbortError only means that scrubbing or Stop interrupted it.
+  vid.play().catch(err => { if (err.name !== 'AbortError') setPlaying(false); });
 }
 
 function followPlayback() {
@@ -1065,7 +1144,9 @@ function followPlayback() {
 $('trimVideo').addEventListener('play', followPlayback);
 $('trimVideo').addEventListener('pause', () => {
   // The browser may pause it too, for a phone call or a locked screen.
-  if (activeDrag !== 'playhead' && !$('trimVideo').ended) setPlaying(false);
+  // This event comes late: after a quick click on the bar, it's playing again by now.
+  const vid = $('trimVideo');
+  if (vid.paused && !vid.ended && activeDrag !== 'playhead') setPlaying(false);
 });
 $('trimVideo').addEventListener('ended', () => {   // the clip runs to the very end
   if (!playing || activeDrag) return;
@@ -1560,10 +1641,11 @@ async function fetchResult() {
 // a long conversion.
 function setWanted(waiting) {
   wanted = waiting;
-  document.querySelectorAll('#outputCard input, #outputCard button:not(#platformLimitsBtn), .trim-inputs input')
+  document.querySelectorAll('#outputCard input, #outputCard button:not(#platformLimitsBtn)')
     .forEach(el => { el.disabled = waiting; });
   $('trimSection').classList.toggle('locked', waiting);
   render();
+  lockTrimInputs();
 }
 
 // --- Settings ----------------------------------------------------------------
@@ -1876,7 +1958,20 @@ function renderButtons() {
   $('progressLabel').textContent = label;
 }
 
-function showResult(result) {
+// The preview is as tall as the tallest result so far, so that results of other
+// shapes don't move what's below it either.
+function holdPreviewHeight() {
+  const box = $('resultPreview');
+  box.style.minHeight = Math.max(parseFloat(box.style.minHeight) || 0, box.offsetHeight) + 'px';
+}
+$('gifPreview').addEventListener('load', holdPreviewHeight);
+$('videoPreview').addEventListener('loadeddata', holdPreviewHeight);
+window.addEventListener('resize', () => {
+  $('resultPreview').style.minHeight = '';
+  holdPreviewHeight();
+});
+
+function showResult(result, fromList = false) {
   currentResult = result;
   renderHistory();
   const { url, format, bytes, fps, width } = currentResult;
@@ -1895,11 +1990,10 @@ function showResult(result) {
   `;
   showSharing();
   $('resultCard').style.display = 'block';
-  // From the list, only scroll if the picture is out of view.
-  const { top } = $('resultCard').getBoundingClientRect();
-  if (!$('historyList').contains(document.activeElement) || top < 0) {
-    $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
+  const preview = $('resultPreview').getBoundingClientRect();
+  if (!fromList) $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // From the list, only scroll if most of the picture is out of view.
+  else if (preview.top + preview.height / 2 < 0) $('resultPreview').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function renderHistory() {
@@ -1919,7 +2013,7 @@ function historyRow(item) {
   row.className = 'history-item';
   const view = document.createElement('button');
   view.className = 'hi-view';
-  view.onclick = () => { if (item !== currentResult) showResult(item); };
+  view.onclick = () => { if (item !== currentResult) showResult(item, true); };
   const meta = document.createElement('div');
   meta.className = 'hi-meta';
   meta.textContent = `${item.fps} fps · ${item.width}px · ${formatSize(item.bytes)} · ${item.format.toUpperCase()}`;
@@ -1987,6 +2081,21 @@ function showError(msg) {
   $('errorBox').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
+function buildChangelog() {
+  const box = $('changelog');
+  box.querySelector('summary').textContent = 'v' + CHANGELOG[0][0];
+  box.querySelector('ol').append(...CHANGELOG.map(([version, date, text]) => {
+    const row = document.createElement('li');
+    ['b', 'span', 'time'].forEach((tag, i) => {
+      row.append(Object.assign(document.createElement(tag), { textContent: [version, text, date][i] }));
+    });
+    return row;
+  }));
+  document.addEventListener('click', e => { if (!box.contains(e.target)) box.open = false; });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') box.open = false; });
+}
+
+buildChangelog();
 buildFitOptions();
 renderMode();
 render();
