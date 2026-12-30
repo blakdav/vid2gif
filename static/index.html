@@ -363,8 +363,6 @@
     white-space: nowrap;
   }
 
-  .size-display { flex: 1; display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
-
   .size-value {
     font-family: 'Space Mono', monospace;
     font-size: 1.1rem;
@@ -375,28 +373,9 @@
     white-space: nowrap;
   }
 
-  .size-bar-wrap {
-    flex: 1;
-    height: 6px;
-    background: var(--border);
-    border-radius: 3px;
-    overflow: hidden;
-    max-width: 180px;
-  }
-
-  .size-bar {
-    height: 100%;
-    border-radius: 3px;
-    transition: width 0.3s, background 0.3s;
-    width: 0%;
-  }
-
-  .green { color: var(--ok); background: var(--ok); }
-  .yellow { color: var(--warning); background: var(--warning); }
-  .red { color: var(--error); background: var(--error); }
-  .size-value.green { background: transparent; }
-  .size-value.yellow { background: transparent; }
-  .size-value.red { background: transparent; }
+  .size-value.green { color: var(--ok); }
+  .size-value.yellow { color: var(--warning); }
+  .size-value.red { color: var(--error); }
 
   .size-note {
     font-family: 'Space Mono', monospace;
@@ -759,12 +738,7 @@
   <div id="sizeEstimator">
     <div class="estimator-row">
       <span class="estimator-label">Output size</span>
-      <div class="size-display">
-        <div class="size-bar-wrap">
-          <div class="size-bar" id="sizeBar"></div>
-        </div>
-        <div class="size-value" id="sizeValue">—</div>
-      </div>
+      <div class="size-value" id="sizeValue">—</div>
     </div>
     <div class="size-note" id="sizeNote"></div>
   </div>
@@ -1592,8 +1566,6 @@ function renderSize() {
   const color = low === undefined ? '' : high <= sizeLimit ? 'green' : low <= sizeLimit ? 'yellow' : 'red';
   $('sizeValue').textContent = text;
   $('sizeValue').className = 'size-value ' + color;
-  $('sizeBar').className = 'size-bar ' + color;
-  $('sizeBar').style.width = low === undefined ? '0%' : Math.min((low + high) / 2 / (2 * sizeLimit) * 100, 100) + '%';
   $('sizeNote').textContent = note;
 }
 
