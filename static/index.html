@@ -260,7 +260,6 @@
     display: flex;
     align-items: center;
     margin: 0 9px;
-    cursor: pointer;
     touch-action: pan-y;
   }
 
@@ -306,14 +305,28 @@
     .trim-controls button { padding: 10px 4px; }
   }
 
+  /* Playing and trimming take turns: while the clip plays, the handles are locked
+     and the bar scrubs instead. */
   .trim-playhead {
+    display: none;
     position: absolute;
-    width: 2px;
-    height: 24px;
-    margin-left: -1px;
-    background: var(--text);
+    z-index: 3;
+    width: 4px;
+    height: 28px;
+    margin-left: -2px;
+    border-radius: 2px;
+    background: #fff;
+    box-shadow: 0 0 6px rgba(255, 255, 255, 0.5);
     pointer-events: none;
   }
+  .playing .trim-playhead { display: block; }
+  .playing .trim-slider-wrap, .playing .trim-handle, .playing .trim-handle:hover { cursor: ew-resize; }
+  .playing .trim-handle, .playing .trim-handle:hover {
+    background: #6a6a6e;
+    box-shadow: none;
+    transform: translateX(-50%);
+  }
+  .playing .trim-range { background: #6a6a6e; }
 
   .trim-track {
     position: absolute;
@@ -712,8 +725,6 @@
     </div>
     <div class="trim-controls">
       <button id="playClip" onclick="togglePlay()">▶ Play</button>
-      <button class="trim-edit" onclick="trimHere('start')">Start here</button>
-      <button class="trim-edit" onclick="trimHere('end')">End here</button>
     </div>
     <div class="trim-slider-wrap" id="trimSliderWrap">
       <div class="trim-track"></div>
@@ -873,6 +884,7 @@ let trimStart = 0;
 let trimEnd = 0;
 let activeDrag = null;     // 'start', 'end' or 'playhead'
 let playhead = 0;          // the moment the preview shows, in seconds
+let playing = false;       // stays true while scrubbing, though the video is paused then
 let previewUrl = null;
 let stills = false;        // the browser can't play it, so the server sends frames
 let peek = null;           // the still frame being fetched, see showStill()
@@ -948,6 +960,7 @@ function setFile(file) {
 
   // The browser can usually read the length right away, so trimming can start
   // during the upload. For formats it can't play, the server tells us.
+  setPlaying(false);
   const vid = $('trimVideo');
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   const url = previewUrl = URL.createObjectURL(file);
@@ -988,8 +1001,15 @@ function useStills(on) {
   if (on && videoDuration) showStill();
 }
 
-// Show a moment in the preview, without moving the trim.
+function setPlaying(on) {
+  playing = on;
+  $('trimSection').classList.toggle('playing', on);
+  $('playClip').textContent = on ? '❚❚ Pause' : '▶ Play';
+}
+
+// Show the frame at some moment.
 function goTo(seconds) {
+  if (activeDrag !== 'playhead') setPlaying(false);
   playhead = Math.max(0, Math.min(seconds, videoDuration));
   renderPlayhead();
   if (stills) return showStill();
@@ -1007,13 +1027,19 @@ $('trimVideo').addEventListener('seeked', () => {
 });
 
 function togglePlay() {
-  const vid = $('trimVideo');
-  if (!vid.paused) return vid.pause();
-  if (playhead < trimStart || playhead >= trimEnd - 0.1) {
-    playhead = trimStart;
-    vid.currentTime = trimStart;
+  if (playing) {
+    setPlaying(false);
+    return $('trimVideo').pause();
   }
-  vid.play().catch(() => {});
+  if (playhead < trimStart || playhead >= trimEnd - 0.1) playhead = trimStart;
+  setPlaying(true);
+  play();
+}
+
+function play() {
+  const vid = $('trimVideo');
+  vid.currentTime = playhead;
+  vid.play().catch(() => setPlaying(!vid.paused));
 }
 
 function followPlayback() {
@@ -1021,34 +1047,25 @@ function followPlayback() {
   if (vid.paused) return;
   if (!vid.seeking) {
     if (vid.currentTime >= trimEnd || vid.currentTime < trimStart - 0.2) vid.currentTime = trimStart;
-    playhead = vid.currentTime;
+    playhead = Math.max(trimStart, vid.currentTime);
     renderPlayhead();
   }
   requestAnimationFrame(followPlayback);
 }
-$('trimVideo').addEventListener('play', () => { $('playClip').textContent = '❚❚ Pause'; followPlayback(); });
-$('trimVideo').addEventListener('pause', () => { $('playClip').textContent = '▶ Play'; });
+$('trimVideo').addEventListener('play', followPlayback);
+$('trimVideo').addEventListener('pause', () => {
+  // The browser may pause it too, for a phone call or a locked screen.
+  if (activeDrag !== 'playhead' && !$('trimVideo').ended) setPlaying(false);
+});
 $('trimVideo').addEventListener('ended', () => {   // the clip runs to the very end
-  $('trimVideo').currentTime = playhead = trimStart;
-  $('trimVideo').play().catch(() => {});
+  if (!playing || activeDrag) return;
+  playhead = trimStart;
+  play();
 });
 
 function renderPlayhead() {
   $('playhead').style.left = (videoDuration ? playhead / videoDuration * 100 : 0) + '%';
   $('playheadTime').textContent = formatTime(playhead);
-}
-
-function trimHere(which) {
-  if (wanted || !videoDuration) return;
-  const moment = snap(playhead);
-  if (which === 'start') {
-    trimStart = Math.min(moment, videoDuration - MIN_CLIP);
-    if (trimEnd < trimStart + MIN_CLIP) trimEnd = videoDuration;
-  } else {
-    trimEnd = Math.max(moment, MIN_CLIP);
-    if (trimStart > trimEnd - MIN_CLIP) trimStart = 0;
-  }
-  updateTrimUI();
 }
 
 // Get one frame from the server. Only one is on its way at a time; if the
@@ -1527,7 +1544,7 @@ async function fetchResult() {
 // a long conversion.
 function setWanted(waiting) {
   wanted = waiting;
-  document.querySelectorAll('#outputCard input, #outputCard button:not(#platformLimitsBtn), .trim-inputs input, .trim-edit')
+  document.querySelectorAll('#outputCard input, #outputCard button:not(#platformLimitsBtn), .trim-inputs input')
     .forEach(el => { el.disabled = waiting; });
   $('trimSection').classList.toggle('locked', waiting);
   render();
@@ -1648,9 +1665,9 @@ function onManualBlur(which) {
 }
 
 function startDrag(e) {
-  if (!wanted && e.target.id === 'handleStart') activeDrag = 'start';
+  if (playing && $('trimSliderWrap').contains(e.target)) activeDrag = 'playhead';
+  else if (!wanted && e.target.id === 'handleStart') activeDrag = 'start';
   else if (!wanted && e.target.id === 'handleEnd') activeDrag = 'end';
-  else if ($('trimSliderWrap').contains(e.target)) activeDrag = 'playhead';   // just looking
   else return;
   if (activeDrag === 'playhead') onDrag(e);
   else e.target.classList.add('dragging');
@@ -1669,7 +1686,7 @@ function onDrag(e) {
   const clientX = e.touches ? e.touches[0].clientX : e.clientX;
   const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   const secs = snap(pct * videoDuration);
-  if (activeDrag === 'playhead') return goTo(secs);
+  if (activeDrag === 'playhead') return goTo(Math.max(trimStart, Math.min(secs, trimEnd - 0.1)));
   if (activeDrag === 'start') {
     trimStart = Math.max(0, Math.min(secs, trimEnd - MIN_CLIP));
   } else {
@@ -1683,7 +1700,9 @@ function stopDrag() {
   if (!activeDrag) return;
   $('handleStart').classList.remove('dragging');
   $('handleEnd').classList.remove('dragging');
+  const scrubbed = activeDrag === 'playhead';
   activeDrag = null;
+  if (scrubbed && playing) play();
 }
 
 function toggleSizeLimits() {
