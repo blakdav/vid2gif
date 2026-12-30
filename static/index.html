@@ -129,6 +129,7 @@
   .fit-options button.active { background: var(--accent); color: #000; }
   .fit-options button:not(.active) { border-color: var(--border); }
   .fit-options small { display: block; margin-top: 3px; font-size: 0.7rem; font-weight: 400; opacity: 0.75; }
+  .fit-options small:empty { display: none; }
 
   .tabs { display: flex; margin: 24px 0 20px; border-bottom: 1px solid var(--border); }
   .tabs button {
@@ -860,7 +861,7 @@ const EXTENSIONS = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', 'm4v'];
 const FIT_FPS = [10, 20, 30, 60];
 const MIN_WIDTH = 120, MAX_WIDTH = 960;
 // GIF can't play faster than 50 fps at the right speed (see MAX_FPS in app.py),
-// so there the 60 button makes 50.
+// so there the last button is 50.
 const MAX_FPS = { gif: 50, webm: 60 };
 const MIN_CLIP = 0.5;      // seconds
 const SETTLE_MS = 500;   // wait this long after the last change before measuring
@@ -1567,7 +1568,8 @@ function setFormat(fmt) {
 function buildFitOptions() {
   $('fitOptions').replaceChildren(...FIT_FPS.map(fps => {
     const button = document.createElement('button');
-    button.append(fps + ' fps', document.createElement('small'));
+    // Frame rate, likely width, and a remark. renderButtons() fills them in.
+    button.append(...['span', 'small', 'small'].map(tag => document.createElement(tag)));
     button.onclick = () => pickFps(fps);
     return button;
   }));
@@ -1823,8 +1825,11 @@ function renderButtons() {
     button.disabled = wanted || !possible;
     if (mode === 'fit') button.classList.toggle('active', picked);
     button.setAttribute('aria-pressed', picked);
+    const [rate, size, remark] = button.children;
+    rate.textContent = fps + ' fps';
+    remark.textContent = fps < FIT_FPS[i] ? 'GIF max' : '';
     const width = selectedFile && possible ? likelyWidth(fps) : null;
-    button.querySelector('small').textContent = picked && ready && mode === 'fit' ? job.width + 'px'
+    size.textContent = picked && ready && mode === 'fit' ? job.width + 'px'
       : width ? `${noLimit ? '' : '~'}${width}px` : width === 0 ? 'too big' : '\u00a0';
   });
   const tooFast = !FIT_FPS.map(playable).every(hasEnoughFrames) ||
@@ -1833,7 +1838,8 @@ function renderButtons() {
     noLimit ? 'Makes the widest version, whatever its size'
       : 'Finds the widest version that fits. More fps is smoother but narrower',
     tooFast ? `Your video is ${Math.round(sourceFps)} fps, so it can't go faster`
-      : selectedFormat === 'gif' ? "GIFs can't play faster than 50 fps, so 60 gives you 50" : '',
+      : exactFps && +$('customFps').value > MAX_FPS[selectedFormat]
+        ? `GIFs can't play faster than ${MAX_FPS.gif} fps, so you get ${MAX_FPS.gif}` : '',
   ].filter(Boolean).join('. ');
 
   $('progressWrap').style.display = wanted ? 'flex' : 'none';
