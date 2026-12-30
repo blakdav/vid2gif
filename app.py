@@ -1,7 +1,9 @@
 """vid2gif: upload a video once, then size and convert it as often as you like.
 
-Flow: POST /upload stores the video, POST /jobs starts a conversion of it, the
-page polls GET /jobs/<id>, and GET /jobs/<id>/result hands over the file.
+Flow: POST /uploads announces a video, which then arrives in chunks, in any
+order. POST /jobs starts a conversion, or answers with the chunks it still needs
+for that trim, so the page can send those first. The page polls GET /jobs/<id>,
+and GET /jobs/<id>/result hands over the file.
 
 Each upload has at most one active job; starting another cancels it. State is
 in memory, so run this as a single process.
@@ -40,6 +42,10 @@ MAX_CONVERSIONS = 2           # FFmpeg pipelines running at once
 AUTO_MAX_SECONDS = 60
 AUTO_MAX_BYTES = 60_000_000
 
+CHUNK = 4 * 1024 * 1024
+# These hold an index of where each moment is stored, so part of a file is usable.
+PARTIAL_EXTENSIONS = {'mp4', 'mov', 'm4v'}
+
 # "Fit" lands in this share of the limit: under it with a little to spare.
 FIT_LOW, FIT_AIM, FIT_HIGH = 0.90, 0.95, 0.99
 FIT_ATTEMPTS = 6
@@ -65,13 +71,25 @@ class Cancelled(Exception):
 
 
 class Upload:
-    def __init__(self, uid, folder, path, name):
+    def __init__(self, uid, folder, path, name, size, partial):
         self.id, self.folder, self.path, self.name = uid, folder, path, name
+        self.size = size
+        self.partial = partial   # can it be used before all of it is here?
+        self.waiting_for = set(range(math.ceil(size / CHUNK)))
+        self.lock = threading.Lock()   # held while reading info and index
+        self.info = None
+        self.index = None
         self.last_used = time.time()
-        self.info = {}
         self.estimates = {}   # settings key -> (low, mid, high) bytes
         self.results = {}     # settings key -> (path, bytes), oldest first
         self.job = None
+
+    def missing(self, start=0, end=None):
+        """The chunks not here yet, out of those holding bytes start to end."""
+        end = self.size if end is None else min(end, self.size)
+        with lock:
+            return [n for n in range(start // CHUNK, math.ceil(end / CHUNK))
+                    if n in self.waiting_for]
 
 
 class Job:
@@ -100,7 +118,8 @@ class Job:
 
     def status(self):
         out = {'id': self.id, 'state': self.state, 'progress': round(self.progress, 3),
-               'attempt': self.attempt, 'width': self.settings['width'], 'error': self.error}
+               'attempt': self.attempt, 'width': self.settings['width'], 'error': self.error,
+               'source': self.upload.info}
         if self.estimate:
             out['estimate'] = dict(zip(('low', 'mid', 'high'), map(round, self.estimate)))
         if self.result:
@@ -162,6 +181,117 @@ def probe(path):
     return {'width': width, 'height': height, 'duration': duration, 'fps': fps,
             'audio': any(s.get('codec_type') == 'audio' for s in streams)}
 
+
+# --- Partly uploaded videos ----------------------------------------------------
+#
+# The file on disk has its full size from the start, with zeros where chunks are
+# missing. FFmpeg only reads the parts a trim needs, so it never notices, as long
+# as those parts are here.
+
+def missing_index(upload):
+    """Chunks still needed to read the file's index. Often it's at the very end.
+
+    Raises ValueError if the file isn't laid out in a way we can use early.
+    """
+    # FFmpeg also looks at the first few MB when it opens a file.
+    need = upload.missing(0, 2 * CHUNK)
+    if need:
+        return need
+    offset = 0
+    with open(upload.path, 'rb') as f:
+        for _ in range(100):
+            if offset + 16 > upload.size:
+                break
+            need = upload.missing(offset, offset + 16)
+            if need:
+                return need
+            f.seek(offset)
+            header = f.read(16)
+            length, kind = int.from_bytes(header[:4], 'big'), header[4:8]
+            if length == 1:
+                length = int.from_bytes(header[8:], 'big')
+            if length < 8:
+                break
+            if kind == b'moov':
+                need = upload.missing(offset, offset + length)
+                if not need:
+                    f.seek(offset)
+                    if b'mvex' in f.read(length):
+                        break   # fragmented: the index is scattered over the file
+                return need
+            offset += length
+    raise ValueError('no usable index')
+
+
+def read_index(path):
+    """Work out which moments each chunk holds, and where the keyframes are."""
+    # Without these flags FFmpeg inspects the frames themselves, and frames that
+    # aren't here yet lose their keyframe mark.
+    out = subprocess.run(
+        ['ffprobe', '-v', 'quiet', '-fflags', '+noparse+nofillin', '-show_entries',
+         'packet=codec_type,pts_time,dts_time,size,pos,flags:format=start_time',
+         '-of', 'compact=p=0', path], capture_output=True, text=True, timeout=120).stdout
+    spans, keyframes, origin = {}, [], 0.0
+    for line in out.splitlines():
+        row = dict(part.split('=', 1) for part in line.split('|') if '=' in part)
+        if 'start_time' in row:
+            origin = float(row['start_time']) if row['start_time'] != 'N/A' else 0.0
+            continue
+        moment = row.get('pts_time', 'N/A')
+        if moment == 'N/A':
+            moment = row.get('dts_time', 'N/A')
+        if moment == 'N/A' or not row.get('pos', '').isdigit():
+            continue
+        moment, position = float(moment), int(row['pos'])
+        for n in range(position // CHUNK, (position + int(row['size']) - 1) // CHUNK + 1):
+            first, last = spans.get(n, (moment, moment))
+            spans[n] = (min(first, moment), max(last, moment))
+        if row.get('codec_type') == 'video' and 'K' in row.get('flags', ''):
+            keyframes.append(moment)
+    if not keyframes:
+        raise ValueError('no keyframes listed')
+    return {'spans': spans, 'origin': origin, 'keyframes': sorted(keyframes)}
+
+
+def prepare(upload):
+    """Read the video's info as early as possible. Returns chunks needed first."""
+    with upload.lock:
+        if upload.info:
+            return []
+        if upload.partial and upload.missing():
+            try:
+                need = missing_index(upload)
+                if need:
+                    return need
+                index = read_index(upload.path)
+                info = probe(upload.path)
+                if not info['duration']:
+                    raise ValueError('no duration')
+                upload.index, upload.info = index, info
+                return []
+            except (ConversionError, ValueError, KeyError, subprocess.SubprocessError):
+                upload.partial = False
+        need = upload.missing()
+        if not need:
+            upload.info = probe(upload.path)
+        return need
+
+
+def missing_for(upload, settings):
+    """Chunks still needed to convert this trim."""
+    need = upload.missing()
+    if not need or not upload.index:
+        return need
+    index = upload.index
+    # Decoding has to begin at a keyframe, and FFmpeg may aim a little early.
+    start = index['origin'] + settings['start'] - 0.5
+    begin = max((k for k in index['keyframes'] if k <= start), default=-math.inf) - 1
+    end = index['origin'] + settings['start'] + settings['duration'] + 2
+    return [n for n in need if n in index['spans']
+            and index['spans'][n][0] <= end and index['spans'][n][1] >= begin]
+
+
+# --- Converting ----------------------------------------------------------------
 
 def encode(job, settings, output, span=(0, 1)):
     """Convert the clip for real. Returns the size in bytes."""
@@ -393,22 +523,23 @@ def extension_of(filename):
     return filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
 
 
-def new_upload(filename, save):
-    """Store a video in its own folder; `save(path)` writes the data."""
+def new_upload(filename, size):
+    """Make a folder and an empty file of the right size for a video."""
     extension = extension_of(filename)
     if extension not in ALLOWED_EXTENSIONS:
         raise ConversionError('Unsupported file type')
+    if size <= 0:
+        raise ConversionError('That file is empty')
+    if size > shutil.disk_usage(UPLOAD_FOLDER).free:
+        raise ConversionError('Not enough free disk space on the server')
     uid = uuid.uuid4().hex
     folder = os.path.join(UPLOAD_FOLDER, uid)
     os.makedirs(folder)
-    try:
-        upload = Upload(uid, folder, os.path.join(folder, f'input.{extension}'),
-                        os.path.splitext(secure_filename(filename))[0] or 'video')
-        save(upload.path)
-        upload.info = probe(upload.path)
-    except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)
-        raise
+    upload = Upload(uid, folder, os.path.join(folder, f'input.{extension}'),
+                    os.path.splitext(secure_filename(filename))[0] or 'video',
+                    size, extension in PARTIAL_EXTENSIONS)
+    with open(upload.path, 'wb') as f:
+        f.truncate(size)
     with lock:
         uploads[uid] = upload
     return upload
@@ -482,18 +613,40 @@ def index():
     return send_from_directory('static', 'index.html')
 
 
-@app.route('/upload', methods=['POST'])
-def upload_video():
-    """The request body is the raw file, so it streams straight to disk."""
-    def save(path):
-        with open(path, 'wb') as f:
-            shutil.copyfileobj(request.stream, f, 1024 * 1024)
-
-    upload = new_upload(request.args.get('name', ''), save)
-    return jsonify({'id': upload.id, **upload.info})
+@app.route('/uploads', methods=['POST'])
+def begin_upload():
+    form = request.get_json(silent=True)
+    if not isinstance(form, dict) or not isinstance(form.get('size'), int):
+        return jsonify({'error': 'Invalid upload'}), 400
+    upload = new_upload(str(form.get('name', '')), form['size'])
+    return jsonify({'id': upload.id, 'chunk_size': CHUNK})
 
 
-@app.route('/upload/<uid>/delete', methods=['POST'])
+@app.route('/uploads/<uid>/chunks/<int:n>', methods=['POST'])
+def receive_chunk(uid, n):
+    with lock:
+        upload = uploads.get(uid)
+    if not upload:
+        return jsonify({'error': 'Upload expired'}), 404
+    expected = min(CHUNK, upload.size - n * CHUNK)
+    if expected <= 0 or request.content_length != expected:
+        return jsonify({'error': 'Invalid chunk'}), 400
+    data = request.get_data(cache=False)
+    if len(data) != expected:
+        return jsonify({'error': 'Incomplete chunk'}), 400
+    upload.last_used = time.time()
+    with lock:
+        if n not in upload.waiting_for:   # a resend; conversions may be reading it
+            return '', 204
+    with open(upload.path, 'r+b') as f:
+        f.seek(n * CHUNK)
+        f.write(data)
+    with lock:
+        upload.waiting_for.discard(n)
+    return '', 204
+
+
+@app.route('/uploads/<uid>/delete', methods=['POST'])
 def drop_upload(uid):
     delete_upload(uid)
     return '', 204
@@ -508,6 +661,15 @@ def start_job():
         upload = uploads.get(form.get('upload'))
         if not upload:
             return jsonify({'error': 'Upload expired'}), 404
+        upload.last_used = time.time()
+        # Whatever this turns into, the previous settings no longer matter.
+        if upload.job:
+            upload.job.cancel()
+            jobs.pop(upload.job.id, None)
+            upload.job = None
+
+    need = prepare(upload)
+    if not need:
         try:
             settings = read_settings(form, upload.info)
             fit_bytes = int(form['fit_bytes']) if form.get('fit_bytes') else None
@@ -515,8 +677,15 @@ def start_job():
                 raise ValueError('limit too small')
         except (ValueError, TypeError, OverflowError):
             return jsonify({'error': 'Invalid parameters'}), 400
-        upload.last_used = time.time()
-        if upload.job:
+        need = missing_for(upload, settings)
+    if need:
+        return jsonify({'state': 'waiting', 'missing': need, 'partial': upload.partial,
+                        'source': upload.info})
+
+    with lock:
+        if upload.id not in uploads:
+            return jsonify({'error': 'Upload expired'}), 404
+        if upload.job:   # another request got here in the meantime
             upload.job.cancel()
             jobs.pop(upload.job.id, None)
         job = upload.job = Job(upload, settings, bool(form.get('full')), fit_bytes)
@@ -558,8 +727,13 @@ def convert():
     file = request.files.get('file')
     if not file or not file.filename:
         return jsonify({'error': 'No file provided'}), 400
-    upload = new_upload(file.filename, file.save)
+    size = file.stream.seek(0, os.SEEK_END)
+    file.stream.seek(0)
+    upload = new_upload(file.filename, size)
     try:
+        file.save(upload.path)
+        upload.waiting_for.clear()
+        prepare(upload)
         try:
             settings = read_settings(request.form, upload.info)
         except (ValueError, OverflowError):

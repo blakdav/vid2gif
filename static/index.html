@@ -87,6 +87,16 @@
   }
   #fileInput { display: none; }
 
+  #partTip {
+    display: none;
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: var(--accent-dim);
+    border-radius: 8px;
+    font-size: 0.85rem;
+    line-height: 1.4;
+  }
+
   .fit-label {
     margin-top: 16px;
     font-family: 'Space Mono', monospace;
@@ -608,6 +618,7 @@
   <h2>01 — Input</h2>
   <button id="browseBtn" onclick="document.getElementById('fileInput').click()"><span class="for-mouse">Drop a video here, or click to browse</span><span class="for-touch">Browse for video</span></button>
   <div id="fileName" style="font-family:'Space Mono',monospace;font-size:0.85rem;color:var(--accent);margin-top:14px;word-break:break-all;"></div>
+  <div id="partTip"></div>
   <input type="file" id="fileInput" accept="video/*">
 </div>
 
@@ -740,6 +751,12 @@ const EXTENSIONS = ['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv', 'flv', 'm4v'];
 const FIT_FPS = { gif: [10, 20, 30, 50], webm: [10, 20, 30, 60] };
 const SETTLE_MS = 500;   // wait this long after the last change before measuring
 const POLL_MS = 400;
+const SENDING_AT_ONCE = 3;
+const TRIES = 6;          // for a chunk or a request, before giving up
+// Formats the server can use before all of the file is there, and the size from
+// which that's worth mentioning.
+const PARTIAL_EXTENSIONS = ['mp4', 'mov', 'm4v'];
+const PARTIAL_TIP_BYTES = 20 * MB;
 
 const $ = id => document.getElementById(id);
 
@@ -751,8 +768,8 @@ let trimEnd = 0;
 let activeDrag = null;
 let selectedFormat = 'gif';
 
-let uploadId = null;       // the server's copy of selectedFile, once it's there
-let uploadXhr = null;
+let uploadId = null;       // the server's copy of selectedFile
+let transfer = null;       // the upload, while it's still going
 let job = null;            // latest status of the job for the current settings
 let wanted = null;         // what the user is waiting for: 'convert', 'fit' or null
 let run = 0;               // goes up whenever older job replies stop mattering
@@ -811,7 +828,6 @@ function setFile(file) {
 
   $('browseBtn').classList.add('has-file');
   $('browseBtn').textContent = '✅ ' + file.name;
-  $('fileName').textContent = formatSize(file.size);
   $('errorBox').style.display = 'none';
   $('trimSection').style.display = 'none';
   $('sizeEstimator').style.display = 'block';
@@ -840,43 +856,118 @@ function setDuration(seconds) {
   updateTrimUI();
 }
 
-function uploadFile() {
+// The file goes up in chunks, so the ones the current trim needs can go first.
+async function uploadFile() {
   const file = selectedFile;
+  stopTransfer();
   uploadId = null;
   job = null;
-  if (uploadXhr) uploadXhr.abort();
-  const xhr = uploadXhr = new XMLHttpRequest();
-  xhr.fraction = 0;
-  xhr.open('POST', '/upload?name=' + encodeURIComponent(file.name));
-  xhr.upload.onprogress = e => {
-    if (e.lengthComputable) xhr.fraction = e.loaded / e.total;
-    render();
+  const t = transfer = {
+    file, chunkSize: 0, count: 0, partial: true,
+    received: new Set(), sending: new Map(), first: [],
   };
-  xhr.onload = () => {
-    if (xhr !== uploadXhr) return;
-    uploadXhr = null;
-    let reply = {};
-    try { reply = JSON.parse(xhr.responseText); } catch {}
-    if (xhr.status !== 200) return uploadFailed(reply.error || `Upload failed (${xhr.status})`);
-    uploadId = reply.id;
-    sourceFps = reply.fps;
-    // A fit picked during the upload may turn out to be faster than the video.
-    if (wanted === 'fit' && !hasEnoughFrames(+$('fpsRange').value)) {
-      setFps(FIT_FPS[selectedFormat].filter(hasEnoughFrames).pop());
-    }
-    if (!videoDuration && reply.duration) setDuration(reply.duration);
-    startJob();
-  };
-  xhr.onerror = () => {
-    if (xhr !== uploadXhr) return;
-    uploadXhr = null;
-    uploadFailed('Upload failed. Is the server reachable?');
-  };
-  xhr.send(file);
   render();
+  try {
+    const resp = await fetch('/uploads', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: file.name, size: file.size })
+    });
+    const reply = await resp.json().catch(() => ({}));
+    if (t !== transfer) {   // another file was picked in the meantime
+      if (reply.id) navigator.sendBeacon(`/uploads/${reply.id}/delete`);
+      return;
+    }
+    if (!resp.ok) return uploadFailed(reply.error || `Upload failed (${resp.status})`);
+    uploadId = reply.id;
+    t.chunkSize = reply.chunk_size;
+    t.count = Math.ceil(file.size / t.chunkSize);
+  } catch {
+    if (t === transfer) uploadFailed('Upload failed. Is the server reachable?');
+    return;
+  }
+  sendChunks();
+  startJob();   // the reply says which chunks to send first
+}
+
+function stopTransfer() {
+  const t = transfer;
+  transfer = null;
+  if (t) t.sending.forEach(s => { clearTimeout(s.timer); if (s.xhr) s.xhr.abort(); });
+}
+
+function sendFirst(chunks) {
+  if (transfer) {
+    transfer.first = chunks;
+    transfer.partial = job.partial;
+    sendChunks();
+  }
+  // They may have arrived while the server was answering.
+  if (!transfer || chunks.every(n => transfer.received.has(n))) startJob();
+  else render();
+}
+
+function sendChunks() {
+  const t = transfer;
+  const isLeft = n => !t.received.has(n) && !t.sending.has(n);
+  while (t.sending.size < SENDING_AT_ONCE) {
+    let next = t.first.find(isLeft);
+    for (let n = 0; next === undefined && n < t.count; n++) if (isLeft(n)) next = n;
+    if (next === undefined) break;
+    sendChunk(t, next, 1);
+  }
+}
+
+function sendChunk(t, n, attempt) {
+  const xhr = new XMLHttpRequest();
+  const state = { xhr, loaded: 0 };
+  t.sending.set(n, state);
+  xhr.open('POST', `/uploads/${uploadId}/chunks/${n}`);
+  xhr.upload.onprogress = e => {
+    state.loaded = e.loaded;
+    if (t === transfer) render();
+  };
+  const retry = message => {
+    if (t !== transfer) return;
+    if (attempt >= TRIES) return uploadFailed(message);
+    state.loaded = 0;
+    state.timer = setTimeout(() => sendChunk(t, n, attempt + 1), 500 * 2 ** attempt);
+  };
+  xhr.onerror = () => retry('Upload failed. Is the server reachable?');
+  xhr.onload = () => {
+    if (t !== transfer) return;
+    if (xhr.status === 404) return uploadFile();   // the server restarted: start over
+    if (xhr.status !== 204) return retry(`Upload failed (${xhr.status})`);
+    t.sending.delete(n);
+    t.received.add(n);
+    const waited = job && job.state === 'waiting' && job.missing.every(m => t.received.has(m));
+    if (t.received.size === t.count) transfer = null;
+    else sendChunks();
+    if (waited) startJob();
+    else render();
+  };
+  xhr.send(t.file.slice(n * t.chunkSize, (n + 1) * t.chunkSize));
+}
+
+function fractionHere(chunks) {
+  if (!transfer || !chunks.length) return 1;
+  const { file, chunkSize, received, sending } = transfer;
+  let here = 0, total = 0;
+  for (const n of chunks) {
+    const size = Math.min(chunkSize, file.size - n * chunkSize);
+    total += size;
+    if (received.has(n)) here += size;
+    else if (sending.has(n)) here += Math.min(size, sending.get(n).loaded);
+  }
+  return here / total;
+}
+
+function percentHere(chunks) {
+  return Math.floor(fractionHere(chunks) * 100) + '%';
 }
 
 function uploadFailed(message) {
+  stopTransfer();
+  uploadId = null;
   job = { state: 'error', error: message };
   setWanted(null);
   showError(message);
@@ -885,8 +976,8 @@ function uploadFailed(message) {
 function forgetUpload() {
   run++;
   clearTimeout(settleTimer);
-  if (uploadXhr) { const xhr = uploadXhr; uploadXhr = null; xhr.abort(); }
-  if (uploadId) navigator.sendBeacon(`/upload/${uploadId}/delete`);
+  stopTransfer();
+  if (uploadId) navigator.sendBeacon(`/uploads/${uploadId}/delete`);
   uploadId = null;
 }
 window.addEventListener('pagehide', e => { if (!e.persisted) forgetUpload(); });
@@ -900,6 +991,19 @@ function settingsChanged() {
   clearTimeout(settleTimer);
   if (uploadId) settleTimer = setTimeout(startJob, SETTLE_MS);
   render();
+}
+
+// fetch only throws when the server can't be reached, which on Wi-Fi often passes.
+async function fetchPatiently(url, options) {
+  const thisRun = run;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, options);
+    } catch (err) {
+      if (attempt >= TRIES || thisRun !== run) throw err;
+      await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
+    }
+  }
 }
 
 async function startJob(full = false) {
@@ -920,7 +1024,7 @@ async function startJob(full = false) {
   render();
 
   try {
-    let resp = await fetch('/jobs', {
+    let resp = await fetchPatiently('/jobs', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
     while (thisRun === run) {
@@ -933,11 +1037,24 @@ async function startJob(full = false) {
       if (thisRun !== run) return;
       if (!resp.ok) throw new Error(status.error || 'Conversion failed');
       job = status;
+      if (status.source && !sourceFps) {
+        sourceFps = status.source.fps;
+        // A fit picked early on may turn out to be faster than the video.
+        if (wanted === 'fit' && !hasEnoughFrames(+$('fpsRange').value)) {
+          setFps(FIT_FPS[selectedFormat].filter(hasEnoughFrames).pop());
+          return startJob();
+        }
+      }
+      if (status.source && !videoDuration && status.source.duration) {
+        setDuration(status.source.duration);
+        if (thisRun !== run) return;
+      }
+      if (job.state === 'waiting') return sendFirst(job.missing);
       if (['done', 'estimated', 'error', 'cancelled'].includes(job.state)) return jobEnded();
       render();
       await new Promise(resolve => setTimeout(resolve, POLL_MS));
       if (thisRun !== run) return;
-      resp = await fetch('/jobs/' + job.id);
+      resp = await fetchPatiently('/jobs/' + job.id);
     }
   } catch (err) {
     if (thisRun !== run) return;
@@ -981,8 +1098,8 @@ function want(what) {
   $('errorBox').style.display = 'none';
   setWanted(what);
   if (!uploadId) {
-    if (!uploadXhr) uploadFile();   // the last attempt failed
-    return;                         // it starts by itself after the upload
+    if (!transfer) uploadFile();   // the last attempt failed
+    return;                        // it starts by itself once the upload has begun
   }
   // A background job for these settings may be running or finished already.
   if (what === 'convert' && job && job.state === 'done') fetchResult();
@@ -1189,8 +1306,28 @@ function toggleSizeLimits() {
 // --- Display -----------------------------------------------------------------
 
 function render() {
+  renderUpload();
   renderSize();
   renderButtons();
+}
+
+function renderUpload() {
+  if (!selectedFile) return;
+  $('fileName').textContent = formatSize(selectedFile.size) +
+    (transfer && transfer.count ? ` · ${percentHere([...Array(transfer.count).keys()])} uploaded` : '');
+
+  const extension = selectedFile.name.split('.').pop().toLowerCase();
+  const show = transfer && transfer.partial && videoDuration &&
+    PARTIAL_EXTENSIONS.includes(extension) && selectedFile.size >= PARTIAL_TIP_BYTES;
+  $('partTip').style.display = show ? 'block' : 'none';
+  if (!show) return;
+  const trimmed = trimStart > 0.05 || trimEnd < videoDuration - 0.05;
+  const range = `${formatTime(trimStart)}–${formatTime(trimEnd)}`;
+  const ready = job && job.source && job.state !== 'waiting';
+  $('partTip').textContent = !trimmed
+    ? '✂ Only need part of this video? Trim it below, and that part uploads first.'
+    : ready ? `✓ ${range} is ready to use. The rest is still uploading in the background.`
+    : `✂ Uploading ${range} first. The rest follows in the background.`;
 }
 
 function renderSize() {
@@ -1215,7 +1352,7 @@ function renderSize() {
     else if (job.state === 'estimated') note += '. Estimated from samples';
   } else {
     text = '—';
-    if (uploadXhr) note = `Uploading ${Math.round(uploadXhr.fraction * 100)}%. The size shows up right after`;
+    if (job && job.state === 'waiting') note = `Uploading ${percentHere(job.missing)}. The size shows up right after`;
     else if (job && job.state === 'error') note = 'Size unavailable: ' + job.error;
     else if (job && job.state === 'cancelled') note = 'Cancelled';
     else note = 'Measuring your clip...';
@@ -1248,9 +1385,9 @@ function renderButtons() {
   $('progressWrap').style.display = wanted ? 'flex' : 'none';
   if (!wanted) return;
   let progress = 0, label = 'Starting...';
-  if (uploadXhr) {
-    progress = uploadXhr.fraction;
-    label = `Uploading... ${Math.round(progress * 100)}%`;
+  if (job && job.state === 'waiting') {
+    progress = fractionHere(job.missing);
+    label = `Uploading... ${percentHere(job.missing)}`;
   } else if (job) {
     progress = job.progress || 0;
     if (job.state === 'queued') label = 'Waiting for the server...';

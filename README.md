@@ -5,6 +5,7 @@ A self-hosted web app for converting video clips to GIFs. Built with Flask and F
 ## Features
 
 - Drag and drop a video, or browse for one (mp4, mov, avi, mkv, webm, wmv, flv, m4v)
+- **Big files start fast.** Trim an MP4, MOV or M4V while it uploads, and the part you chose uploads first. You can size and convert it while the rest uploads in the background. Other formats, and MP4s without a single index, need the full upload first
 - Adjustable FPS (1–50 for GIF, 1–60 for WebM) and output width (120–960px)
 - Visual trim slider with dual handles to set start and end points. Supports manual timestamp input in h:mm:ss format for precise control on long videos
 - **Real output sizes, not guesses.** The video uploads once, as soon as you pick it. The app converts short samples to show a size range, then converts the clip in the background to show the exact size. By then the file is ready, so getting it is instant
